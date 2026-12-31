@@ -98,7 +98,7 @@ Register it as an MCP server. By default it only reads.
 
 The agent gets tools for resolving names, searching, timelines and whole records, with instructions on which to use when.
 
-> **With abw**: switching it on from abw itself (`memory=on`) is still to be made. For now, run the import and register the MCP server yourself.
+> **With abw**: in an environment of [abw](https://github.com/citruscosmos/abw), `scripts/ws memory on` starts using a memory. Records are brought in at the end of a session and when a work is closed, and a work looks them up with `.roles/common/plugins/memory search "<question>"`. The registration above is not needed.
 
 ## 🔍 How it works
 
