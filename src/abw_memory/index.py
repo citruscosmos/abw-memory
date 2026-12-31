@@ -403,6 +403,18 @@ class Index:
         if row:
             self.add_file(self.store.root / row["path"], "record")
 
+    def reindex_records(self, rids) -> None:
+        """Re-read several records, reading the journals once (once per record is slow for many)."""
+        self._overlay = None
+        self._ann = None
+        conn = self.conn
+        for rid in rids:
+            row = conn.execute("SELECT path FROM records WHERE id=?", (rid,)).fetchone()
+            if row:
+                self._drop_file(conn, row["path"])
+                self._index_file(conn, self.store.root / row["path"], "record")
+        conn.commit()
+
     def reindex_all_records(self) -> None:
         """Re-read every record (after a rule that may touch many of them changed)."""
         self._overlay = None
