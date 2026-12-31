@@ -1,0 +1,9 @@
+repos:
+  - repo: local
+    hooks:
+      - id: gitleaks-staged
+        name: gitleaks (staged)
+        language: system
+        pass_filenames: false
+        always_run: true
+        entry: bash -c 'command -v gitleaks >/dev/null 2>&1 || { echo "gitleaks が見つかりません。インストールしてからコミットしてください。" >&2; exit 1; }; gitleaks git --pre-commit --staged --redact --config .gitleaks.toml' --

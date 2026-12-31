@@ -1,0 +1,30 @@
+# gitleaks の設定（abw と同じ規則）
+[extend]
+useDefault = true
+
+# sshpass に渡す SSH パスワード（環境変数 SSHPASS=... または sshpass -p ...）
+[[rules]]
+id = "sshpass-password"
+description = "Password passed to sshpass (SSHPASS=... or sshpass -p ...)"
+# 会話記録（JSON）の中では引用符が \" になるため、直前の \ も許す。
+# 値の先頭が } ] ) ` … のときは取らない（文字列の末尾が sshpass -p で終わる場合の "}} や、
+# 説明文中の `…` を拾わないため）。値は 4 文字以上（パスワードらしい長さ）を要求する。
+regex = '''(?i)(?:SSHPASS=|sshpass\s+-p\s*)(?:\\?['"])?([^\s'"\\}\])`…][^\s'"\\]{3,})'''
+secretGroup = 1
+keywords = ["sshpass"]
+# redact が置き換えた後の文字列（REDACTED:<ルール名>）まで検出して、コミットが止まるのを防ぐ
+# 先頭が REDAC の値は許可する（前方一致）。REDAC で始まる本物のパスワードは検出されなくなる点に注意。
+[[rules.allowlists]]
+description = "redact の置き換え後の文字列"
+regexTarget = "secret"
+regexes = ['''^REDAC''']
+
+# 全ルール共通の除外: redact の置き換え後の文字列。
+# 「キーワードの後ろの何でも」を取るルールを足したときも、伏せた後の会話記録が検出されないようにする。
+# 8.21 系では [[allowlists]] は効かない（エラーも出ず無視される）ため、この [allowlist] の表に書く。
+# 誤検知の除外が必要になったら、この表に commits / paths / regexes / stopwords を足す。
+# regexes は regexTarget = "secret" により、検出された値そのものに対して判定される。
+[allowlist]
+description = "redact の置き換え後の文字列（REDACTED:<RuleID>）"
+regexTarget = "secret"
+regexes = ['''^REDACTED:[A-Za-z0-9_-]+$''']

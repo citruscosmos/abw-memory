@@ -1,0 +1,167 @@
+# abw-memory の機能
+
+はじめかたと注意は [README](../README.md) にある。ここは、すべての機能の説明。コマンドの引数は `amem <コマンド> --help` で出る（英語）。
+
+## 使い方
+
+```sh
+uv sync
+uv run amem --root ./memory init
+uv run amem --root ./memory entity add system "lab-devvm" --alias devvm --short "作業用 VM" --description "作業用の VM"
+uv run amem --root ./memory resolve devvm
+uv run amem --root ./memory add --type fact --summary "lab-devvm には Docker がない" --subject devvm --scope abw --origin agent_observed
+uv run amem --root ./memory search Docker
+uv run amem --root ./memory lint
+```
+
+`--root` の代わりに、環境変数 `AMEM_ROOT` でも指定できる。質問文をそのまま検索に入れてもよい（語をすべて含む記録がなければ、2 文字ずつに切った断片のどれかを含む記録を並べる）。全コマンドに `--json` を付けられる（`amem --json search ...` のように、コマンドの前に置く）。
+
+## 記録の ID
+
+- ふつうに書いた記録: `YYYY-MM-DD-xxxxxxxxxxxx`（書いた日と、ランダムな 16 進 12 桁）。別々に書いたメモリをまとめても重ならない長さ。
+- 鍵（`key`）のある記録: `YYYY-MM-DD-xxxxxxxxxxxx`。日付は出来事の日（分からなければ `0000-00-00`）、後ろは鍵と本文（空白をまとめたもの）のハッシュの 12 桁。同じ鍵と本文からは、いつ取り込んでも同じ ID になるので、メモリを作り直してもまとめのページなどからの引用が切れない。
+- ID が同じで鍵が違う（ハッシュの偶然の一致）ときは、書かずに `id_collision` の誤りを返す（取り込みでは黙って飛ばさず、誤りとして数える）。
+- 鍵は、その記録が元のどこから来たかを表す（`owner/repo/pull/12`、メールの Message-ID、ファイルの節）。同じ鍵で本文が変わった記録を足すと、新しい記録が古い記録を置き換える（古い記録は消えない）。`amem add --key ...`。
+- `source`（元へのたどり方）は、ファイルなら `<パス>#L<行>`、それ以外は URI（`https://...`、`mailto:...`、`file:...`）で書く。
+
+## 元から取り込む
+
+### 用意してある取り込み口
+
+取り込む元は、メモリのいちばん上の `sources.toml` に書く。書いていないものは取り込まない。綴りの違う項目は誤りにする（黙って範囲が変わらないように）。どれも LLM は使わない。どれにも `--dry-run`（足すものの数だけ）と `--emit <ファイル>`（単位を書き出すだけ）がある。
+
+| コマンド | 入れるもの | 入れないもの |
+|---|---|---|
+| `amem import abw <ルート>` | 作業の `AGENTS.md`、`.ai/decisions.md`、`.ai/log/`、`input/`・`work/`・`output/` の文書（.md・.html・.txt）、環境の `knowledge/` | 会話記録、`repos/`、`work/tmp/`、`status.md`（作業を手元から外すときだけ `--status`） |
+| `amem import github [<owner/repo>…]` | PR、Issue、コメント、レビュー、既定のブランチのコミットのメッセージ | コードの中身、bot のコメント、PR とほぼ同じ文のコミット |
+| `amem import docs <owner/repo> <手元のクローン>` | `paths` に書いた文書 | `refs/` の下、リンク、参考文献だけの節 |
+
+```toml
+[abw]
+namespace = "me/abw-main"              # だれの作業か。なければ abw のルートの git の origin
+works = ["shop-*", "home-network"]     # 作業フォルダの名前（日付のあと）。* が使える
+skip = ["home-network/work"]           # 入れないフォルダ
+
+[github]
+repos = ["me/shop", "me/shop-old"]
+
+[github.keys]                          # 名前が変わったリポジトリ、同じ名前で作り直したリポジトリ
+"me/shop-old" = "me/shop"              # 改名: 記録にある前の名前のまま扱う
+"me/shop" = "me/shop@2026-05"          # 作り直し: 前のリポジトリの記録と分ける
+
+[docs."me/shop"]
+paths = ['README\.md', 'docs/.*\.md']  # パス全体に当てる正規表現
+canonical = "me/shop-new"              # 写しのリポジトリのとき、正とするほうにある内容は入れない
+moved_paths = 'docs/[\w./-]*'          # 写しのあいだで違ってよい、本文の中のパス
+```
+
+- **同じ名前でリポジトリを作り直したときは、先に `[github.keys]` を書く。** 書かないと、新しい PR #1 が前のリポジトリの PR #1 を置き換える。ここに書いたリポジトリは、下の自動の結び付けをしない（どちらの PR のことか決められないため）。
+- 文書は見出しの節で切り、600 字（`--limit`）までまとめる。`decisions.md` は箇条 1 つを 1 件にする。
+- 文書の日付は、塊の先頭か見出しの日付 → ファイル名かフロントマターの日付 → 最後に変えたコミットの日（「その日にこう書いてあった」という意味で、制定日などではない）。
+- GitHub の主体は、台帳の識別子 `github-repo:<owner>/<repo>`、書いた人は `github:<login>` で決まる（`amem entity identify`）。取り込んだあと、ほかの記録の「PR #n」を、その PR の記録に結び付ける。リポジトリ名が並んで書いてあるか、主体がそのリポジトリのエンティティのときだけ。
+
+### ほかの元をつなぐ（ingest）
+
+メール、ノートのフォルダなど、ほかの元も取り込める。元ごとの取り込み口（アダプター）は、元を「単位」（1 行 1 つの JSON）にするところまでを受け持つ。単位を記録にするのは共通の `amem ingest` が行う。
+
+```sh
+my-adapter | uv run amem ingest - --source my-mail --cursor 2026-12-17T10:00:00Z
+uv run amem imports --source my-mail   # 前回どこまで入れたか（cursor）
+```
+
+- 単位の項目: `key`（元の中での一意な名前）か `group`（ファイルの節のように、それ自身の名前がない部分の置き場所）、`body`、`summary`（なければ本文の頭）、`type`、`occurred_at`、`scope`、`source`、`topics`、`entities`、`mentions`、`subject`、`sensitivity`、`related`（ほかの単位の `ref`）など。詳しくは `src/abw_memory/ingest.py` の先頭。
+- `--namespace`（または `AMEM_NAMESPACE`）: 誰の元か（例: `acme/abw-main`）。すべての鍵と group の頭に付く。同じ元を別の機械で取り込めば同じ ID、別の持ち主の元は、ファイル名と本文が同じでも別の記録になる。人ごとのメモリを会社のメモリにまとめるときに要る。
+- 何度流してもよい。すでにある単位（同じ鍵と本文）は足さない（`unchanged`）。
+- `key` の単位は、本文が変わると、同じ鍵の古い記録を置き換える。
+- `group` の単位は、同じ group の中で、消えた古い本文を、いちばん似た新しい本文（似ている度合い 0.6 以上）が置き換える。相手のない古い本文は、そのまま残す（元で消えてもメモリでは消さない）。group の単位は、1 回の実行でまとめて渡す。
+- 実行ごとに `journal/imports.jsonl` に、元の名前、`cursor`（アダプターが次にどこから続けるか）、件数を残す。
+- `--dry-run` で、足すものだけを出す。取り込みの間は似た記録の確かめと、記録ごとの索引の同期を省く（速さのため）。
+
+元をまたいで結び付けるもの:
+
+- 台帳の識別子: `amem entity identify person/x github:<login> email:<address>`、`amem entity identify project/y github-repo:<owner>/<repo>`。取り込み口は、元に書かれた識別子（GitHub のログイン名、メールアドレス）からエンティティを決める（`amem resolve <名前> --identifier github:<login>` の A 段）。ほかのエンティティが持つ識別子は付けられない（`identifier_taken`）。
+- 記録どうしの参照: `amem annotate related <参照する記録> <参照される記録> [--undo] --reason …`。あとから付ける（記録のファイルは書き換えない。`journal/annotations.jsonl`）。たとえば、作業のログの「PR #18 をマージ」と、GitHub の PR #18 の記録。`amem show` は `related`（参照する先）と `referred_by`（参照してくる記録）を出す。記録に書いた `related` も `--undo` で外せる。
+
+## ベクトル検索
+
+`uv sync --extra vector` で入れると、検索は「全文検索 + 本文のベクトルの融合（RRF）→ 上位 20 件をリランカーで並べ替え」になる（torch は使わず onnxruntime で動かす）。入れていないとき、または `AMEM_VECTOR=off` のときは全文検索だけ。
+
+- 埋め込み: `sirasagi62/ruri-v3-30m-ONNX`（`cl-nagoya/ruri-v3-30m` の ONNX 変換版。`AMEM_EMBED_MODEL`・`AMEM_EMBED_FILE` で替えられる）
+- リランカー: `hotchpotch/japanese-reranker-xsmall-v2` の qint8（`AMEM_RERANK=off` で切る）
+  - 融合した上位 20 件（`AMEM_RERANK_TOP`）を、1 件ずつ（`AMEM_RERANK_BATCH`）、最大 512 トークン（`AMEM_RERANK_MAX_TOKENS`）で読む。まとめて読むと短い記録も長い記録の長さに埋められ、遅くなる。記録 4,961 件・4 コアの CPU で、モデルを読み込んだままの検索は 1 回約 1.1 秒（10 件ずつのときは約 2.0 秒。質は同じ）。上位 15 件にすると約 1.0 秒だが、確かめの問いで 1 問落ちた
+- 既定のモデルは版（コミット）を固定してある。モデルを替えるときは `AMEM_EMBED_REVISION`・`AMEM_RERANK_REVISION` で版を指定できる。
+- モデルは初回に Hugging Face から取得する（`HF_HOME` の下）。ベクトルは `.index/vectors.db` に、本文のハッシュごとに持つ（索引を作り直しても計算し直さない）。
+- `amem search --method hybrid|vector|fts` で方式を選べる。
+- 結果にはリランカーの点数（`score`）が付く。いちばん良い点数が `AMEM_WEAK_SCORE`（既定 -4.0）より低いと「近い記録なし」（`match: none`、`close_match: false` と `note`）、そこから 2.0 以内なら「弱い一致」（`match: weak`）を返す。ベクトルと点数の材料には、本文の前に「作業 › 見出し」を付ける。結果は出すが、メモリにその話がない見込みが高い。既定の値は、評価の 40 問（答えのある問い）と、メモリにない話題の 12 問で決めた（2026-12-08、記録 818 件）。ない話題の 9 問を見分け、答えのある問いを 1 問だけ誤って「なし」とした。目安であって確かではない。
+
+## 結び付けの理由と、取り消し
+
+記録とエンティティの結び付きは、どれも次のどれかで作られ、どれも記録が残る。
+
+| 作られ方 | 残る場所 | 取り消し |
+|---|---|---|
+| 書いた時点で記録に書かれた（`subject`・`entities`・`mentions`） | 記録のファイル | `amem detach <記録> <エンティティ>` |
+| あとから人が結び付けた | `journal/links.jsonl` | `amem detach`（その記録だけ）、`amem mention unlink` |
+| 範囲つきの名前（規則）が結び付けた | `journal/links.jsonl`（どの名前か付き） | その記録だけなら `amem detach`。名前そのものが違うなら `amem entity unalias <id> <名前> --scope <範囲>`（その名前が作った結び付きもまとめて外れる） |
+| 台帳に足したエンティティの名前が本文にあった（`amem entity scan --apply`） | `journal/links.jsonl`（どの名前か付き。`rule:name`） | その記録だけなら `amem detach`。名前が違うなら `amem entity unalias` のあと、付いた結び付きを `amem ties --entity <id> --by rule:name` で見て `amem detach` |
+| 統合した相手の記録だった | `journal/identity.jsonl` | 統合が違うなら `amem entity unmerge`。その記録だけなら `amem detach` |
+| 上位の概念から下位をたどった（`--with-narrower`） | 台帳の `instance_of` / `broader` / `part_of` | 台帳の関係を直す |
+
+- `amem explain <記録> [--entity <id>]` で、結び付きごとに理由と直し方を出す。`amem search ... --explain` は、語が記録の本文に当たったのか、結び付いたエンティティの名前に当たったのかも出す。
+- `amem detach <記録> <エンティティ> [--to <別のエンティティ>]` は記録のファイルを書き換えず、決定を journal に残す。人が外した結び付きは、規則（`amem mention apply`・`amem entity scan`）がもう一度付けない。
+- `amem entity scan [<id>] [--apply]` は、台帳の名前と強い別名（弱い呼び方は使わない）が本文にあるのに結び付いていない記録を探す。エンティティを足す前に書かれた記録に使う。`--apply` を付けないと一覧だけ。日本語を含む名前は部分一致、英字の名前は語の単位で一致（`note-tool` は `note-tool-system` に当たらない）。
+- `amem ties [--entity <id>] [--text <呼び方>] [--by written|user|rule:scoped-name|merged|attached] [--scope]` で、結び付きを理由つきでまとめて一覧にする。エージェントに見直させるときは `amem --json ties ...` の結果を渡し、外すものを `amem detach ... --by agent:<名前>` で記録させる（誰が外したかが残る）。
+- `amem mention rules` で、範囲つきの名前ごとに、付けた数と人が外した数を出す。外された数が多い名前は、範囲を狭めるか外す。
+
+## あとから付ける主体と置き換え
+
+記録のファイルは書き換えないので、書いたあとで分かった「何についての記録か」「どの記録を置き換えるか」は `journal/annotations.jsonl` に残し、索引で重ねる。
+
+- `amem annotate subject <記録> <エンティティ>`（`--undo` で記録に書かれたものに戻す）
+- `amem annotate supersedes <新しい記録> <古い記録>`（`--undo` で取り消す）。置き換えられた記録は消えず、検索では `--include-superseded` のときだけ出る。
+- `amem annotate same <記録> <記録>`（`--undo` で取り消す）: 同じ事実の記録（写しや二重の記録）。検索では 1 件だけ出し、ほかは `same_as` に並べる。
+- `amem annotate scope-subject <範囲またはパターン> <エンティティ>`（`--undo` で外す。引数なしで一覧）: その範囲の記録の主体を、まとめて決める（例: `'abw/shop-system-*'` → shop-system）。記録に書かれた主体と、記録ごとに付けた主体（`annotate subject`。エンティティなしで「主体なし」）が優先する。あとから足した記録にも効く。`amem explain` に規則として出て、記録ごとに `amem detach` で外せる。範囲の代わりに `'source:<ファイルのパターン>'` と書くと、取り込み元のファイルで決める（例: `'source:*knowledge/acmebooks.md'` → acmebooks。範囲の規則より優先する）。
+- `amem annotate date <記録> <YYYY-MM-DD>`（`--undo` で取り消す）: 日付なしで書かれた記録に、あとで分かった日付を付ける（取り込み元のファイル名の日付など）。記録に書かれた日付があれば、そちらが優先する。書かれた日付が誤っている（期限や発効日を出来事の日と取り違えたなど）ときは `--correct --reason <理由>` で置き換える（`--undo` で書かれた日付に戻る）。`amem lint` は、書いた時刻より後の日付を `date_after_written` として知らせる。
+
+## 新しい順に見る
+
+- `amem recent [--entity <id>] [--scope <範囲>] [--with-narrower] [--since <日付>] [--limit 20]`: 最新の記録から並べる。エンティティについて、範囲（作業）の中、または全体。
+- `amem timeline <エンティティ> [--newest] [--limit N]`: エンティティについての記録を日付順（既定は古い順）。漏れなく集めたいとき（ある API の注意点をすべて、など）は、質問文の検索より `timeline --with-narrower` を使う。検索は並べ替えなので、短い事実を上位に出さないことがある。
+- `search`・`recent`・`timeline` に `--full` を付けると、本文と元（`source`）も出す。`amem show <id> <id> ...` は複数をまとめて出す。
+- 日付のない記録は、保存した時刻の位置に並ぶ（`recent` はその件数を出す）。
+- 同じ日付の記録は、書いた時刻、次に元のファイルの行番号（`source` の `#L<行>`）の順に並ぶ。書いた時刻は既定で保存した時刻。取り込んだ記録には `amem annotate written <記録> <時刻>` で、元の行を書いた時刻（git でその行を足したコミットの時刻など）を付けられる。日付そのものは変わらない。
+
+## 個人の内容（タグと表示の範囲）
+
+記録と台帳のエンティティに `sensitivity`（`none` / `personal` / `restricted`）を付ける。表示の範囲（`--view` か `AMEM_VIEW`）で、見せるものを決める。
+
+| 表示の範囲 | 出すもの |
+|---|---|
+| `work`（既定） | `none` だけ |
+| `personal` | `none` と `personal` |
+| `all` | すべて |
+
+- 範囲の外の記録は、検索・時系列・言及の一覧に出ず、`show` と `explain` は断る。主体（`subject`）が範囲の外のエンティティである記録も出さない。
+- 範囲の外のエンティティは、照合の候補に出ない。その名前と ID は、出力のどこにあっても `［非表示］` に置き換える（台帳に登録した名前だけ。登録していない呼び方は置き換えられないので、記録そのものにタグを付ける）。
+- 範囲の外のエンティティと同じ名前で新しく登録しようとすると断る（重複を作らない）。
+- 主体（`subject`）が個人のエンティティである記録は、タグを付け忘れても `personal` になる。主体でなく、関係するエンティティや言及として出てくるだけなら、記録のタグは変えず、名前を伏せる。
+- 仕事で会う人は、エンティティにタグを付けない（`none`）。タグを付けるのは、家族など、その人に関する記録がすべて個人の内容になる相手だけ。
+- タグは見せ方を決めるだけで、ファイルを消さない。git の履歴からの削除は別に考える。
+
+## エージェントから使う（MCP）
+
+`uv sync --extra mcp --extra vector` のあと、MCP のサーバーとして登録する（標準入出力）。
+
+```json
+{"mcpServers": {"abw-memory": {"command": "uv", "args": ["run", "-q", "--project", "<このリポジトリ>", "--extra", "mcp", "--extra", "vector", "amem-mcp"],
+  "env": {"AMEM_ROOT": "<メモリのフォルダ>", "AMEM_AUTHOR": "<書き手の名前>"}}}}
+```
+
+- 道具（読み取りだけ）: `memory_resolve`、`memory_search`、`memory_timeline`、`memory_recent`、`memory_show`（複数）、`memory_explain`。`AMEM_MCP_WRITE=1` のときだけ `memory_add` も出す（abw では、メモリは作業の記録の取り込みで埋めるので、エージェントは書かない）。誤りは `{"error": ..., "message": ..., "hint": ...}` で返る。
+- 一覧の答えは小さく保つ: 1 件は `id`・`type`・`date`・`text`・`subject`・`context`（書いた作業 › 見出し）・`source` などだけ。300 字を超える記録は要約だけで `long: true`（全文は `memory_show`）。`full: true` で全文。
+- `memory_timeline` は既定で 50 件ずつ。`total`（全件数）と `truncated` を返し、切ったときは `next_offset` で続きを取る。`type`・`since`・`until` で絞れる。
+- `memory_search` は `match`（close / weak / none）と `fts_hits`（質問の語をすべて含む記録の数）を返す。
+- 使い方の説明（今の状態は各作業の状態のファイル、経緯はメモリ。名前は先に resolve。漏れなく集めるのは timeline。`close_match: false` なら「記録なし」と答える。新しい記録が古い記録を変えることがあるので日付で判断する）は、サーバーの instructions として渡る（`src/abw_memory/mcp_server.py`）。
+- モデルは最初の呼び出しで 1 回だけ読み込む。呼び出しごとにメモリを開き直すので、ほかの道具や取り込みで変わった記録・台帳・journal も拾う。表示の範囲（`AMEM_VIEW`）と伏せ字は CLI と同じ。
+- 書き換えの道具（detach、annotate、entity の変更）は MCP に出していない（人が CLI で行う）。
+- モデルは手元にあれば Hugging Face に問い合わせずに読む（初回だけ取得する）。
