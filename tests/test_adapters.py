@@ -65,6 +65,14 @@ def test_abw_takes_only_named_works_and_leaves_out_what_it_should(env, mem):
     assert next(u for u in us if u["scope"] == "abw/env")["topics"] == ["ホスティング"]
 
 
+def test_abw_does_not_follow_links_out_of_a_work(env, mem, tmp_path):
+    put(tmp_path / "outside/secret.md", "作業の外にある文書\n")
+    (env / "workspaces/2026-01-10_shop-site/input").mkdir()
+    (env / "workspaces/2026-01-10_shop-site/input/a.md").symlink_to(tmp_path / "outside/secret.md")
+    (env / "workspaces/2026-01-10_shop-site/input/dir").symlink_to(tmp_path / "outside")
+    assert not [u for u in abw.units(env, mem, works=["*"]) if "作業の外" in u["body"]]
+
+
 def test_abw_status_only_when_asked(env, mem):
     us = list(abw.units(env, mem, works=["*"], only_status=True))
     assert ["公開の準備中" in u["body"] for u in us] == [True] and us[0]["type"] == "fact"
