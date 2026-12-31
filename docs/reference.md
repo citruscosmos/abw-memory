@@ -32,7 +32,7 @@ uv run amem --root ./memory lint
 
 | コマンド | 入れるもの | 入れないもの |
 |---|---|---|
-| `amem import abw <ルート>` | 作業の `AGENTS.md`、`.ai/decisions.md`、`.ai/log/`、`input/`・`work/`・`output/` の文書（.md・.html・.txt）、環境の `knowledge/` | 会話記録、`repos/`、`work/tmp/`、リンク、`status.md`（作業を手元から外すときだけ `--status`） |
+| `amem import abw <ルート>` | 作業の `AGENTS.md`、`.ai/decisions.md`、`.ai/log/`、`input/`・`work/`・`output/` の文書（.md・.html・.txt）、環境の `knowledge/` | 会話記録、`repos/`、`work/tmp/`、リンク、`status.md`（作業を手元から外すときだけ `--status`）。`--folder <フォルダ名>` で 1 つの作業だけ（`works` にない作業なら何も入れない。`knowledge/` は除く） |
 | `amem import github [<owner/repo>…]` | PR、Issue、コメント、レビュー、既定のブランチのコミットのメッセージ | コードの中身、bot のコメント、PR とほぼ同じ文のコミット |
 | `amem import docs <owner/repo> <手元のクローン>` | `paths` に書いた文書 | `refs/` の下、リンク、参考文献だけの節 |
 

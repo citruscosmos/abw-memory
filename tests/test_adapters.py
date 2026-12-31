@@ -190,6 +190,22 @@ def test_import_command(env, mem):
     assert json.loads(run("abw", str(env), "--namespace", "acme/env").stdout)[0]["counts"]["added"] == 0
 
 
+def test_import_of_one_folder_stays_within_the_named_works(env, mem):
+    put(mem.store.root / "sources.toml", "[abw]\nnamespace = 'acme/env'\nworks = ['shop-*']\nskip = ['shop-site/work/private']\n")
+    put(env / "workspaces/2026-03-01_shop-app/AGENTS.md", "# 店のアプリ\n\n- 目的: 予約を受ける\n")
+    run = lambda *a: CliRunner().invoke(app, ["--root", str(mem.store.root), "--json", "import", "abw", str(env), *a])  # noqa: E731
+    texts = lambda: "\n".join(p.read_text(encoding="utf-8") for p in (mem.store.root / "records").rglob("*.md"))  # noqa: E731
+    res = run("--folder", "2026-02-01_family-trip", "--status")
+    assert res.exit_code == 0 and json.loads(res.stdout) == [{"source": "abw", "not_named": "2026-02-01_family-trip"}]
+    assert texts() == ""
+    assert json.loads(run("--folder", "2026-01-10_shop-site", "--status").stdout)[0]["counts"]["added"] > 3
+    got = texts()
+    assert "公開の準備中" in got  # status.md
+    for absent in ("外す指定", "予約を受ける", "転送量"):  # skip, another work, the knowledge pages
+        assert absent not in got
+    assert json.loads(run("--folder", "shop-site").stdout)["error"] == "no_folder"
+
+
 def test_the_example_is_what_its_units_give(tmp_path):
     here = Path(__file__).parent.parent / "examples"
     shutil.copytree(here / "coffee-shop", tmp_path / "m", ignore=shutil.ignore_patterns(".index"))
