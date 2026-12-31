@@ -198,6 +198,8 @@ def _import(units, *, source: str, author: str, namespace: str, cursor: str | No
 
 
 def _import_text(res: dict) -> str:
+    if "not_named" in res:
+        return f"{res['source']}: {res['not_named']} is not among the works in sources.toml, so nothing was brought in"
     if "counts" not in res:
         return f"{res['source']}: {res['units']} units written to {res['written_to']}"
     c = res["counts"]
@@ -226,6 +228,7 @@ def import_abw(
     root: Annotated[Path, typer.Argument(help="Root of the abw environment.")],
     work: Annotated[Optional[list[str]], typer.Option(help="Work folder name without the date; '*' matches anything. Default: works in sources.toml. Repeatable.")] = None,
     namespace: Annotated[Optional[str], typer.Option(envvar="AMEM_NAMESPACE", help="Whose works these are. Default: sources.toml, then the git origin of the root.")] = None,
+    folder: Annotated[Optional[str], typer.Option(help="Only this work folder (its whole name), and only if works names it: else nothing is brought in. Without the knowledge pages.")] = None,
     status: Annotated[bool, typer.Option(help="Also .ai/status.md, for works about to be taken off this machine.")] = False,
     only_status: Annotated[bool, typer.Option(help="Only .ai/status.md.")] = False,
     limit: Annotated[int, typer.Option(help="Longest record, in characters.")] = 600,
@@ -241,10 +244,14 @@ def import_abw(
         works = work or conf.get("works")
         if not works:
             raise MemoryError_("no_works", "no works are named", "set works under [abw] in sources.toml, or give --work '*' for all")
+        if folder and not (root / "workspaces" / folder).is_dir():
+            raise MemoryError_("no_folder", f"there is no work folder {folder} in {root}", "give the name of a folder in workspaces/")
+        if folder and not abw.is_named(folder, works):
+            return [{"source": "abw", "not_named": folder}]
         ns = namespace or conf.get("namespace") or abw.namespace_of(root)
         if not ns:
             raise MemoryError_("no_namespace", f"{root} has no git origin to tell whose works these are", "give --namespace owner/repository")
-        units = abw.units(root, m, works=works, skip=conf.get("skip", []), limit=limit, status=status, only_status=only_status)
+        units = abw.units(root, m, works=works, skip=conf.get("skip", []), limit=limit, status=status, only_status=only_status, folder=folder)
         res = _import(units, source="abw-status" if only_status else "abw", author="amem import abw", namespace=ns,
                       cursor=None, dry_run=dry_run, emit=emit)
         if not dry_run and not emit and res["counts"]["added"]:

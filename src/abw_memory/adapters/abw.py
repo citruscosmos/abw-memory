@@ -46,14 +46,19 @@ def work_name(folder: str) -> str:
     return re.sub(r"^\d{4}-\d{2}-\d{2}_", "", folder)
 
 
-def files_of(abw: Path, works: list[str], skip: list[str], status: bool, only_status: bool):
-    """(file, scope, kind); kind is decision | event | fact | reference | status."""
+def is_named(folder: str, works: list[str]) -> bool:
+    return any(fnmatchcase(work_name(folder), w) for w in works)
+
+
+def files_of(abw: Path, works: list[str], skip: list[str], status: bool, only_status: bool, folder: str | None = None):
+    """(file, scope, kind); kind is decision | event | fact | reference | status. ``folder``: that work alone,
+    without the knowledge pages."""
     if not (abw / "workspaces").is_dir():
         raise MemoryError_("not_abw", f"{abw} has no workspaces/ folder", "give the root of an abw environment")
     skip = [s.strip("/") for s in skip]
     for ws in sorted((abw / "workspaces").iterdir()):
         name = work_name(ws.name)
-        if not ws.is_dir() or not any(fnmatchcase(name, w) for w in works):
+        if not ws.is_dir() or not is_named(ws.name, works) or folder not in (None, ws.name):
             continue
         scope = f"abw/{name}"
         if status or only_status:
@@ -72,7 +77,7 @@ def files_of(abw: Path, works: list[str], skip: list[str], status: bool, only_st
                 if any(f"{name}/{rel}".startswith(s + "/") for s in skip):
                     continue
                 yield p, scope, "reference"
-    if not only_status:
+    if not only_status and not folder:
         for p in sorted((abw / "knowledge").glob("*.md")):
             if p.name != "README.md":
                 yield p, "abw/env", "fact"
@@ -96,9 +101,9 @@ def status_date(path: Path, text: str) -> str | None:
 
 
 def units(abw: Path, mem, *, works: list[str], skip: list[str] = (), limit: int = 600, status: bool = False,
-          only_status: bool = False):
+          only_status: bool = False, folder: str | None = None):
     names = Names(mem)
-    for path, scope, kind in files_of(abw, works, list(skip), status, only_status):
+    for path, scope, kind in files_of(abw, works, list(skip), status, only_status, folder):
         if not path.is_file() or path.is_symlink():  # a link may lead outside the work
             continue
         src = path.relative_to(abw).as_posix()
