@@ -204,7 +204,7 @@ def _import_text(res: dict) -> str:
     return (f"{res['source']}: {c['units']} units, added {c['added']} (superseding {c['superseded']}), "
             f"unchanged {c['unchanged']}, duplicate {c['duplicate']}, error {c['error']}"
             + "".join(f"\n  error {r['ref']}: [{r['code']}] {r['message']}" for r in res["errors"][:10])
-            + (f"\n  linked by name {res['linked']}" if res.get("linked") else ""))
+            + ("".join(f"\n  {label}: {res[k]}" for k, label in (("linked", "tied to entities by name"), ("prs", "tied to pull requests")) if res.get(k))))
 
 
 def _link_names(m: Memory) -> int:
@@ -277,7 +277,7 @@ def import_github(
                           dry_run=dry_run, emit=emit)
             if not dry_run and not emit and repo not in keys:
                 m.index.sync()
-                res["linked"] = github.link_prs(m, repo, False)["added"]
+                res["prs"] = github.link_prs(m, repo, False)["added"]
             out.append(res)
         return out
     _done(_run(go))

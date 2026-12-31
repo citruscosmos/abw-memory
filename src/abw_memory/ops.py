@@ -723,8 +723,7 @@ class Memory:
                                                  "rule": res["rule"]})
                     done[r["text"]] = done.get(r["text"], 0) + 1
                     touched.add(r["record_id"])
-            for rid in touched:
-                self.index.reindex_record(rid)
+            self.index.reindex_records(touched)
             return {"linked": sum(done.values()), "by_text": done, "skipped_as_taken_back": skipped}
 
     def _blocked(self) -> dict[tuple[str, str], set[str]]:
@@ -739,10 +738,17 @@ class Memory:
     def name_in_text(name: str, text: str) -> bool:
         """Whether a strong name appears in a text. Names with Japanese letters match as a substring (spaces
         ignored); Latin names match as a whole word, so 'note-tool' is not found in 'note-tool-system'."""
+        return Memory._name_test(name)(nz.fold(text), nz.key(text))
+
+    @staticmethod
+    def _name_test(name: str):
+        """The test above for one name, taking a text already folded and keyed (for many texts)."""
         k = nz.fold(name)
         if any(nz.is_cjk(ch) for ch in k):
-            return len(nz.key(k)) >= 2 and nz.key(k) in nz.key(text)
-        return len(k) >= 3 and re.search(rf"(?<![a-z0-9_-]){re.escape(k)}(?![a-z0-9_-])", nz.fold(text)) is not None
+            key = nz.key(k)
+            return lambda fold, keyed: len(key) >= 2 and key in keyed
+        pat = re.compile(rf"(?<![a-z0-9_-]){re.escape(k)}(?![a-z0-9_-])")
+        return lambda fold, keyed: len(k) >= 3 and k in fold and pat.search(fold) is not None
 
     def entity_scan(self, entity: str | None = None, *, apply: bool = False, by: str = "rule:name") -> dict:
         """Find records whose text holds an entity's name or strong alias but that are not tied to it.
@@ -763,33 +769,34 @@ class Memory:
             for j in self.store.read_journal("links"):
                 if j.get("op") in ("detach", "attach"):
                     state[(j["record"], j["id"])] = j["op"]
-            records = conn.execute("SELECT id, summary, body FROM records ORDER BY id").fetchall()
+            records = []
+            for r in conn.execute("SELECT id, summary, body FROM records ORDER BY id"):
+                text = f"{r['summary']}\n{r['body'] or ''}"
+                records.append((r["id"], r["summary"], nz.fold(text), nz.key(text)))
             found: list[dict] = []
             skipped = 0
             for eid in eids:
                 ent = self.index.entity(eid) or {}
-                names = [n for n in [ent.get("name"), *ent.get("aliases", [])] if n]
+                names = [(n, self._name_test(n)) for n in [ent.get("name"), *ent.get("aliases", [])] if n]
                 ids = set(self.index.merged_ids(eid))
                 tied = {r["record_id"] for r in conn.execute(
                     f"SELECT record_id FROM record_entities WHERE entity_id IN ({','.join('?' * len(ids))})", list(ids))}
-                for r in records:
-                    if r["id"] in tied:
+                for rid, summary, fold, keyed in records:
+                    if rid in tied:
                         continue
-                    text = f"{r['summary']}\n{r['body'] or ''}"
-                    hit = next((n for n in names if self.name_in_text(n, text)), None)
+                    hit = next((n for n, test in names if test(fold, keyed)), None)
                     if not hit:
                         continue
-                    if any(state.get((r["id"], i)) == "detach" for i in ids):
+                    if any(state.get((rid, i)) == "detach" for i in ids):
                         skipped += 1  # someone took this tie back; the rule does not redo it
                         continue
-                    found.append({"record": r["id"], "summary": r["summary"], "entity": eid, "name": hit})
+                    found.append({"record": rid, "summary": summary, "entity": eid, "name": hit})
             if apply:
                 for f in found:
                     self.store.journal("links", {"op": "attach", "record": f["record"], "id": f["entity"], "by": by,
                                                  "rule": {"entity": f["entity"], "text": f["name"]},
                                                  "reason": f"name '{f['name']}' in the text"})
-                for rid in {f["record"] for f in found}:
-                    self.index.reindex_record(rid)
+                self.index.reindex_records({f["record"] for f in found})
             by_entity: dict[str, int] = {}
             for f in found:
                 by_entity[f["entity"]] = by_entity.get(f["entity"], 0) + 1
@@ -1572,21 +1579,22 @@ class Memory:
         for r in conn.execute("SELECT record_id, text FROM mentions WHERE entity_id IS NULL"):
             warn("unresolved_mention", r["record_id"], f"'{r['text']}' is not linked to an entity")
         # names that appear in the text of a record but are not linked
-        strong = [(r["key"], r["entity_id"], r["raw"]) for r in conn.execute(
+        strong = [(self._name_test(r["raw"]), r["entity_id"], r["raw"]) for r in conn.execute(
             "SELECT key, entity_id, raw FROM entity_keys WHERE strength IN ('name','alias')")
             if len(r["key"]) >= (2 if nz.is_cjk(r["key"]) else 4) and not ents.get(r["entity_id"], {}).get("merged_into")]
         detached, _ = self.index.entity_overlay()
         for r in conn.execute("SELECT id, summary, body FROM records"):
             text = r["summary"] + " " + r["body"]
+            fold, keyed = nz.fold(text), nz.key(text)
             linked = set()
             for x in conn.execute("SELECT entity_id FROM record_entities WHERE record_id=?", (r["id"],)):
                 try:
                     linked.add(self.index.follow_merge(x["entity_id"]))
                 except LookupError:
                     pass
-            for k, eid, raw in strong:
+            for test, eid, raw in strong:
                 # same matching as 'entity scan' (whole words for Latin names); ties a person took back are fine
-                if eid not in linked and (r["id"], eid) not in detached and self.name_in_text(raw, text):
+                if eid not in linked and (r["id"], eid) not in detached and test(fold, keyed):
                     warn("unlinked_mention", r["id"], f"the text holds '{raw}' ({eid}) but the record does not link it")
                     linked.add(eid)
         # a date later than when the text was written is usually a deadline or an effective date, not the day

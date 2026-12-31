@@ -2,7 +2,7 @@
 
 Brought in: AGENTS.md, .ai/decisions.md, .ai/log/, documents (.md, .html, .txt) under input/, work/ and
 output/, and the knowledge pages of the environment. Left out: conversation records (.ai/sessions/),
-repos/, work/tmp/, and .ai/status.md, which says how things stand now and is read in the work itself;
+repos/, work/tmp/, links, and .ai/status.md, which says how things stand now and is read in the work itself;
 ``status=True`` adds it, for a work that is about to be taken off the machine.
 
 The group of a chunk is ``abw:<file>#<headings>``, with the owner of the environment (its git origin) as
@@ -99,7 +99,7 @@ def units(abw: Path, mem, *, works: list[str], skip: list[str] = (), limit: int 
           only_status: bool = False):
     names = Names(mem)
     for path, scope, kind in files_of(abw, works, list(skip), status, only_status):
-        if not path.exists():
+        if not path.is_file() or path.is_symlink():  # a link may lead outside the work
             continue
         src = path.relative_to(abw).as_posix()
         text = read_text(path)
