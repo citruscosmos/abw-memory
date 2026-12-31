@@ -57,7 +57,7 @@ The first `search` fetches two search models from Hugging Face. To use full-text
 
 ## 🌱 Make your own memory
 
-abw-memory is the tool; a memory is data. Make the memory in a folder of its own, not inside the clone of this repository, and keep it in a private repository. You can have several (work, private life). To match an abw environment, name it like `abw-memory-<environment>-private`.
+abw-memory is the tool; a memory is data. Make the memory in a folder of its own, not inside the clone of this repository, and keep it in a private repository. You can have several (work, private life). For an abw environment `abw-<environment>`, the name `abw-memory-<environment>` makes the pair easy to see. Like the work folders, a memory is private by default.
 
 ```sh
 export AMEM_ROOT=~/my-memory
