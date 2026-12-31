@@ -1579,21 +1579,22 @@ class Memory:
         for r in conn.execute("SELECT record_id, text FROM mentions WHERE entity_id IS NULL"):
             warn("unresolved_mention", r["record_id"], f"'{r['text']}' is not linked to an entity")
         # names that appear in the text of a record but are not linked
-        strong = [(r["key"], r["entity_id"], r["raw"]) for r in conn.execute(
+        strong = [(self._name_test(r["raw"]), r["entity_id"], r["raw"]) for r in conn.execute(
             "SELECT key, entity_id, raw FROM entity_keys WHERE strength IN ('name','alias')")
             if len(r["key"]) >= (2 if nz.is_cjk(r["key"]) else 4) and not ents.get(r["entity_id"], {}).get("merged_into")]
         detached, _ = self.index.entity_overlay()
         for r in conn.execute("SELECT id, summary, body FROM records"):
             text = r["summary"] + " " + r["body"]
+            fold, keyed = nz.fold(text), nz.key(text)
             linked = set()
             for x in conn.execute("SELECT entity_id FROM record_entities WHERE record_id=?", (r["id"],)):
                 try:
                     linked.add(self.index.follow_merge(x["entity_id"]))
                 except LookupError:
                     pass
-            for k, eid, raw in strong:
+            for test, eid, raw in strong:
                 # same matching as 'entity scan' (whole words for Latin names); ties a person took back are fine
-                if eid not in linked and (r["id"], eid) not in detached and self.name_in_text(raw, text):
+                if eid not in linked and (r["id"], eid) not in detached and test(fold, keyed):
                     warn("unlinked_mention", r["id"], f"the text holds '{raw}' ({eid}) but the record does not link it")
                     linked.add(eid)
         # a date later than when the text was written is usually a deadline or an effective date, not the day
