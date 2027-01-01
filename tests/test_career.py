@@ -175,6 +175,8 @@ def test_a_public_text_is_a_record_of_its_own(cv):
         assert nonzero(cv(toml)) == n
         rec, body = current(cv.root)["projects/delivery-robot/public"]
         assert ("公開可" in rec.topics) is ("病院" in rec.summary + body) is (toml is SAMPLE)
+    cv(edit(SAMPLE, 'slug = "delivery-robot"', 'slug = "delivery-robot"\ntopics = ["内部"]'))  # topics of the item stay on the item
+    assert current(cv.root)["projects/delivery-robot/public"][0].topics == ["案件", "外向けの文", "公開可"]
     cv(edit(SAMPLE, 'slug = "delivery-robot"', 'slug = "delivery-robot"\nwithdrawn = true'))
     assert not [k for k, (r, _) in current(cv.root).items() if "公開可" in r.topics and "delivery-robot" in k]
 
@@ -289,6 +291,9 @@ def test_a_latin_real_name_is_found_in_a_slug(cv):
     text = edit(SAMPLE, '"ほしぞら事務機株式会社"', '"Hoshi"')
     res = cv(text.replace('"label-printer"', '"hoshi-printer"'), code=2)
     assert res["error"] == "real_name" and "hoshi" not in json.dumps(res).lower()
+    assert res["message"] == "projects[1] holds the name given as projects[1] client_real"
+    res = cv(text.replace('"paper-jam"', '"hoshi-jam"'), code=2)
+    assert res["message"] == "projects[1] (the slug of an achievement) holds the name given as projects/label-printer client_real"
     assert cv(text.replace('"label-printer"', '"hoshino-printer"'))["counts"]["added"] == 12
 
 

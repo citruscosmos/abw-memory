@@ -239,6 +239,16 @@ def _holds(text: str, name: str) -> bool:
     return bool(words and re.search(rf"(?<![a-z0-9]){words}(?![a-z0-9])", nz.fold(text)))
 
 
+def _place(career: Career, ref: str, names: set[str]) -> str:
+    """Where in the file, by number when the slug itself holds the name."""
+    if not any(_holds(ref, n) for n in names):
+        return ref
+    kind, slug = re.match(r"(\w+)/([a-z0-9-]+)", ref).groups()
+    n = [i.slug for i in getattr(career, kind)].index(slug) + 1
+    rest = ref[len(kind) + 1 + len(slug):]
+    return f"{kind}[{n}]" + (rest if not any(_holds(rest, x) for x in names) else " (the slug of an achievement)")
+
+
 def check_real_names(career: Career, us: list[dict]) -> None:
     """No real name in anything that is written. The message says where, not the name."""
     aliases = {f"real_aliases[{i}]": n.strip() for i, n in enumerate(career.real_aliases, 1) if n.strip()}
@@ -247,8 +257,7 @@ def check_real_names(career: Career, us: list[dict]) -> None:
         for u in us:
             text = "\n".join([u["key"], u["source"], u["summary"], u["body"], *u["topics"]])
             if any(_holds(text, n) for n in forms):
-                shown = [x if not any(_holds(x, n) for n in forms) else f"an item of {x.split('/')[0]} (its slug)" for x in (u["ref"], where)]
-                raise MemoryError_("real_name", f"{shown[0]} holds the name given as {shown[1]}",
+                raise MemoryError_("real_name", f"{_place(career, u['ref'], forms)} holds the name given as {_place(career, where, forms)}",
                                    "use the name meant for others in every text, slug and topic")
 
 
