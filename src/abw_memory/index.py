@@ -108,6 +108,7 @@ class Index:
         conn = self._open(tmp)
         conn.executescript(_SCHEMA)
         conn.execute("INSERT INTO meta VALUES('schema', ?)", (SCHEMA_VERSION,))
+        journals = self._read_journals()
         n_ent = n_rec = n_err = 0
         for p in self.store.entity_files():
             ok = self._index_file(conn, p, "entity")
@@ -117,14 +118,17 @@ class Index:
             ok = self._index_file(conn, p, "record")
             n_rec += ok
             n_err += not ok
+        self._keep_journals(conn, journals)
         conn.commit()
         conn.close()
         os.replace(tmp, self.path)
         return {"entities": n_ent, "records": n_rec, "errors": n_err}
 
     def sync(self) -> dict:
-        """Pick up files that were added, edited or removed outside the tool."""
+        """Pick up files that were added, edited or removed outside the tool, and journal lines that came in
+        some other way than through this index (a git pull, a run that stopped half way)."""
         conn = self.conn
+        decided = self._journal_changes(conn)  # before the files: what is read below uses the new lines
         known = {r["path"]: r for r in conn.execute("SELECT * FROM files")}
         seen: set[str] = set()
         touched: set[str] = set()
@@ -145,8 +149,64 @@ class Index:
             self._drop_file(conn, rel)
         for eid in touched:
             self.refresh_records_of(eid, commit=False)
+        if decided is not None:
+            self._reread(conn, decided[0])
+            self._keep_journals(conn, decided[1])
         conn.commit()
         return {"changed": changed, "removed": len(removed)}
+
+    # Journals whose lines change what the index says of a record. The index keeps the text it was made from.
+    _JOURNALS = ("annotations", "links")
+
+    def _read_journals(self) -> dict[str, tuple[str, str]]:
+        """name -> (size and time of the file, its text). Read before the records: a line written meanwhile
+        then counts as not seen yet."""
+        out = {}
+        for name in self._JOURNALS:
+            path = self.store.journal_dir / f"{name}.jsonl"
+            out[name] = (self._stamp(path), path.read_text(encoding="utf-8")) if path.exists() else ("", "")
+        return out
+
+    @staticmethod
+    def _stamp(path: Path) -> str:
+        if not path.exists():
+            return ""
+        st = path.stat()
+        return f"{st.st_size}:{st.st_mtime_ns}"
+
+    @staticmethod
+    def _keep_journals(conn: sqlite3.Connection, journals: dict[str, tuple[str, str]]) -> None:
+        for name, (stamp, text) in journals.items():
+            conn.execute("INSERT OR REPLACE INTO meta VALUES(?, ?)", (f"journal:{name}", text))
+            conn.execute("INSERT OR REPLACE INTO meta VALUES(?, ?)", (f"journal-stamp:{name}", stamp))
+
+    def _journal_changes(self, conn: sqlite3.Connection) -> tuple[set[str], dict] | None:
+        """(records named by journal lines the index has not seen or that are gone, the journals as read).
+        None: nothing changed."""
+        kept = {r["k"]: r["v"] for r in conn.execute("SELECT k, v FROM meta WHERE k LIKE 'journal-stamp:%'")}
+        if all(kept.get(f"journal-stamp:{n}") == self._stamp(self.store.journal_dir / f"{n}.jsonl") for n in self._JOURNALS):
+            return None
+        self._overlay = None
+        self._ann = None
+        journals = self._read_journals()
+        out: set[str] = set()
+        for name, (_, text) in journals.items():
+            row = conn.execute("SELECT v FROM meta WHERE k=?", (f"journal:{name}",)).fetchone()
+            new, old = text.splitlines(), row["v"].splitlines() if row else []
+            diff = set(new) ^ set(old)
+            entries = [json.loads(ln) for ln in diff if ln.strip()]
+            # No telling which records: an index made before this was kept, lines in another order, a rule for a scope.
+            if row is None or (not diff and new != old) or any("record" not in e for e in entries):
+                out |= {r["id"] for r in conn.execute("SELECT id FROM records")}
+            out |= {e[k] for e in entries for k in ("record", "other") if e.get(k)}
+        return out, journals
+
+    def _reread(self, conn: sqlite3.Connection, rids) -> None:
+        for rid in rids:
+            row = conn.execute("SELECT path FROM records WHERE id=?", (rid,)).fetchone()
+            if row:
+                self._drop_file(conn, row["path"])
+                self._index_file(conn, self.store.root / row["path"], "record")
 
     def _scan(self, base: Path) -> list[tuple[str, os.stat_result]]:
         """(path relative to the memory root, stat) of every .md file under ``base``. Plain strings and scandir:
@@ -407,22 +467,17 @@ class Index:
         """Re-read several records, reading the journals once (once per record is slow for many)."""
         self._overlay = None
         self._ann = None
-        conn = self.conn
-        for rid in rids:
-            row = conn.execute("SELECT path FROM records WHERE id=?", (rid,)).fetchone()
-            if row:
-                self._drop_file(conn, row["path"])
-                self._index_file(conn, self.store.root / row["path"], "record")
-        conn.commit()
+        self._reread(self.conn, rids)
+        self.conn.commit()
 
     def reindex_all_records(self) -> None:
         """Re-read every record (after a rule that may touch many of them changed)."""
         self._overlay = None
         self._ann = None
         conn = self.conn
-        for row in conn.execute("SELECT path FROM records").fetchall():
-            self._drop_file(conn, row["path"])
-            self._index_file(conn, self.store.root / row["path"], "record")
+        journals = self._read_journals()
+        self._reread(conn, [r["id"] for r in conn.execute("SELECT id FROM records").fetchall()])
+        self._keep_journals(conn, journals)
         conn.commit()
 
     # -- incremental writes used by the tool ------------------------------
