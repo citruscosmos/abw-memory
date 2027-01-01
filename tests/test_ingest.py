@@ -24,6 +24,11 @@ def test_keyed_id_is_stable_and_folds_whitespace():
     assert keyed_id("k", "t", None) != keyed_id("k2", "t", None)
 
 
+def test_keyed_ids_never_change():
+    """Ids of records that exist already. If this fails, every import adds everything again."""
+    assert keyed_id("me/shop/pull/12", "一つ目の  本文\n二行目", "2026-01-02") == "2026-01-02-6b418cf5983f"
+
+
 def test_random_ids_are_longer(mem):
     rid = mem.add(type="fact", summary="ランダムな ID", scope="t")["id"]
     assert len(rid.split("-")[-1]) == 12
@@ -51,7 +56,7 @@ def test_ingest_twice_adds_nothing_and_keeps_ids(mem):
     assert r1["counts"]["added"] == 2
     r2 = ingest(mem, _units(["一つ目の段落です。", "二つ目の段落です。"]), source="notes")
     assert r2["counts"] == {"units": 2, "added": 0, "unchanged": 2, "duplicate": 0, "superseded": 0, "error": 0,
-                            "date_differs": 0}
+                            "date_differs": 0, "restored": 0}
     assert [r["id"] for r in r1["results"]] == [r["id"] for r in r2["results"]]
     assert last_import(mem, "notes")["counts"]["unchanged"] == 2
 

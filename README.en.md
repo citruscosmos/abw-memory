@@ -83,7 +83,7 @@ uv run amem lint                   # look for what is wrong
 
 From the second time on, only what changed is added. Grow the ledger (people, projects) with `amem entity add`; `amem entity scan --apply` ties a new name to earlier records as well.
 
-Documents of a repository (`amem import docs`), repositories that were renamed or made anew, and connecting other sources (mail, notes) are described in [docs/reference.md](docs/reference.md#元から取り込む) (Japanese).
+Documents of a repository (`amem import docs`), a career history as one record for each project, achievement, skill and certification (`amem import career`), repositories that were renamed or made anew, and connecting other sources (mail, notes) are described in [docs/reference.md](docs/reference.md#元から取り込む) (Japanese).
 
 ## 🤖 Use it from an agent
 

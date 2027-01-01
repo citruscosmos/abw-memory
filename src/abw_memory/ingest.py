@@ -12,8 +12,12 @@ Unit fields:
            changed texts, each old text that is gone is superseded by the most similar new text of the
            same group (similarity >= 0.6); old texts with no such partner stay as they are (deleted at
            the source is not deleted from memory). Hand over every unit of a group in the same run.
+  by_topics  With key: true when a change of the topics alone counts as a change (marks that decide how a
+           record is used). The topics then are part of the id.
   ref      Name other units use in "related" (defaults to the key; for groups "<group>#<n>").
   related  refs of units this one follows or belongs to.
+When a unit with a key goes back to a text it had before, the record of that text becomes the current one
+again (``restored``; the turn is kept in journal/annotations.jsonl).
 Keys and groups get the namespace in front (see ``ingest``).
 A unit whose key and text are already in memory is left as it is even if its date differs (the date is
 part of the id); ``date_differs`` counts them (correct a date with ``amem annotate date --correct``).
@@ -28,6 +32,7 @@ import hashlib
 import json
 import os
 import re
+from collections import Counter
 from difflib import SequenceMatcher
 from typing import Iterable
 
@@ -46,6 +51,27 @@ def _flat(text: str) -> str:
 def _summary(u: dict) -> str:
     s = _flat(u.get("summary") or u.get("body") or "")
     return s[:200] + ("…" if len(s) > 200 else "")
+
+
+def _topics(u: dict) -> list[str]:
+    return list(u.get("topics") or []) if u.get("key") and u.get("by_topics") else []
+
+
+def _current(mem: Memory, key: str) -> list[str]:
+    return [r["id"] for r in mem.index.conn.execute(
+        "SELECT id FROM records WHERE key=? AND id NOT IN (SELECT dst FROM links WHERE kind='supersedes')", (key,))]
+
+
+def _restore(mem: Memory, rid: str, key: str, newer: list[str]) -> None:
+    """Make an older record of a key the current one again: the source went back to its text. Written in one go:
+    half of it would leave two current records, or none."""
+    with mem.store.lock():
+        over = [r["src"] for r in mem.index.conn.execute(
+            "SELECT l.src FROM links l JOIN records r ON r.id = l.src WHERE l.kind='supersedes' AND l.dst=? AND r.key=?", (rid, key))]
+        why = {"by": "amem ingest", "reason": "the source went back to this text"}
+        mem.store.journal_all("annotations", [{"op": "not_supersedes", "record": n, "old": rid, **why} for n in over]
+                              + [{"op": "supersedes", "record": rid, "old": n, **why} for n in newer])
+        mem.index.reindex_records([*over, rid])
 
 
 def ingest(mem: Memory, units: Iterable[dict], *, source: str, author: str | None = None,
@@ -77,7 +103,7 @@ def ingest(mem: Memory, units: Iterable[dict], *, source: str, author: str | Non
             seen_group[u["group"]] = n + 1
             h = hashlib.sha256(_flat(text).encode()).hexdigest()[:12]
             key, ref = f"{ns}{u['group']}#~{h}", u.get("ref") or f"{u['group']}#{n}"
-        plan.append({"unit": u, "key": key, "ref": ref, "id": keyed_id(key, text, u.get("occurred_at")),
+        plan.append({"unit": u, "key": key, "ref": ref, "id": keyed_id(key, text, u.get("occurred_at"), _topics(u)),
                      "text": text})
 
     mem.index.sync()
@@ -87,8 +113,9 @@ def ingest(mem: Memory, units: Iterable[dict], *, source: str, author: str | Non
     for p in plan:
         if mem.store.record_path(p["id"]).exists():
             continue
-        for r in conn.execute("SELECT id, body, summary FROM records WHERE key=?", (p["key"],)):
-            if _flat(r["body"] or r["summary"]) == _flat(p["text"]):
+        for r in conn.execute("SELECT id, body, summary, topics FROM records WHERE key=?", (p["key"],)):
+            if _flat(r["body"] or r["summary"]) == _flat(p["text"]) and (
+                    not p["unit"].get("by_topics") or sorted(filter(None, r["topics"].split(" › "))) == sorted(_topics(p["unit"]))):
                 p["id"], p["date_differs"] = r["id"], True
                 break
     exists = lambda rid: mem.store.record_path(rid).exists()  # noqa: E731
@@ -122,7 +149,8 @@ def ingest(mem: Memory, units: Iterable[dict], *, source: str, author: str | Non
 
     ref_id = {p["ref"]: p["id"] for p in plan}
     counts = {"units": len(plan), "added": 0, "unchanged": 0, "duplicate": 0, "superseded": 0, "error": 0,
-              "date_differs": 0}
+              "date_differs": 0, "restored": 0}
+    times = Counter(p["key"] for p in plan)
     results = []
     for p in plan:
         u = p["unit"]
@@ -133,6 +161,14 @@ def ingest(mem: Memory, units: Iterable[dict], *, source: str, author: str | Non
                 results.append({"ref": p["ref"], "id": p["id"], "status": "error", "code": "id_collision",
                                 "message": f"'{p['id']}' is already used by a record with another key",
                                 "existing": p["id"]})
+                continue
+            newer = _current(mem, p["key"]) if u.get("key") and times[p["key"]] == 1 else []
+            if newer and p["id"] not in newer:
+                counts["restored"] += 1
+                if not dry_run:
+                    _restore(mem, p["id"], p["key"], newer)
+                results.append({"ref": p["ref"], "id": p["id"], "status": "would_restore" if dry_run else "restored",
+                                "supersedes": newer})
                 continue
             counts["unchanged"] += 1
             counts["date_differs"] += bool(p.get("date_differs"))
@@ -147,11 +183,13 @@ def ingest(mem: Memory, units: Iterable[dict], *, source: str, author: str | Non
         kw["related"] = [ref_id[r] for r in u.get("related") or [] if r in ref_id and exists(ref_id[r])] or None
         kw["supersedes"] = pairs.get(p["id"]) or None
         if dry_run:
+            sup = kw["supersedes"] or (_current(mem, p["key"]) if u.get("key") else None) or None
             counts["added"] += 1
-            results.append({"ref": p["ref"], "id": p["id"], "status": "would_add", "supersedes": kw["supersedes"]})
+            counts["superseded"] += len(sup or [])
+            results.append({"ref": p["ref"], "id": p["id"], "status": "would_add", "supersedes": sup})
             continue
         try:
-            res = mem.add(key=p["key"], check_similar=False, sync=False, **kw)
+            res = mem.add(key=p["key"], by_topics=bool(u.get("key") and u.get("by_topics")), check_similar=False, sync=False, **kw)
         except MemoryError_ as e:
             k = "duplicate" if e.code == "duplicate_record" else "error"
             counts[k] += 1

@@ -35,6 +35,9 @@ SOURCES = """\
 
 # [docs."me/shop"]
 # paths = ['README\\.md', 'docs/.*\\.md']   # 文書のパス全体に当てる正規表現
+
+# [career]
+# people = ["person/hanako"]  # 経歴のファイルを取り込んでよい人（台帳の ID）
 """
 
 

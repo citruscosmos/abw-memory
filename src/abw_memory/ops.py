@@ -8,6 +8,7 @@ import hashlib
 import re
 import secrets
 import socket
+from typing import Iterable
 
 from pydantic import ValidationError
 
@@ -42,11 +43,12 @@ _SECRET_RES = [
 
 
 
-def keyed_id(key: str, text: str, occurred_at: str | None) -> str:
+def keyed_id(key: str, text: str, occurred_at: str | None, topics: Iterable[str] = ()) -> str:
     """Id of a record that has a key: the date it happened (0000-00-00 when unknown) and 12 hex digits
-    of a hash of the key and the text (whitespace folded). The same key and text always give the same id."""
+    of a hash of the key and the text (whitespace folded). The same key and text always give the same id.
+    ``topics``, when given, count as part of the text (in any order)."""
     date = occurred_at[:10] if occurred_at and re.match(r"^\d{4}-\d{2}-\d{2}", occurred_at) else "0000-00-00"
-    flat = re.sub(r"\s+", " ", text).strip()
+    flat = re.sub(r"\s+", " ", text).strip() + "".join(f"\x1f{t}" for t in sorted(topics))
     h = hashlib.sha256(f"{key}\x1f{flat}".encode()).hexdigest()[:12]
     return f"{date}-{h}"
 
@@ -255,10 +257,11 @@ class Memory:
             source: str | None = None, author: str | None = None, applies_to: str | None = None,
             standing: str | None = None, valid_until: str | None = None, topics: list[str] | None = None,
             sensitivity: str = "none", external_context: bool = False, key: str | None = None,
-            check_similar: bool = True, sync: bool = True) -> dict:
+            by_topics: bool = False, check_similar: bool = True, sync: bool = True) -> dict:
         """Write one record. With ``key`` (where the record came from inside its source), the id is
         computed from the key and the text, so importing the same thing again gives the same id; a
-        newer text under the same key supersedes the older record."""
+        newer text under the same key supersedes the older record. With ``by_topics``, so does the same text
+        with other topics."""
         if sensitivity not in SENSITIVITY_ORDER:
             raise MemoryError_("invalid_record", f"sensitivity must be one of {', '.join(SENSITIVITY_ORDER)}")
         for label, text in (("summary", summary), ("body", body)):
@@ -306,7 +309,7 @@ class Memory:
             except ValidationError as e:
                 raise MemoryError_("invalid_record", describe_validation(e)) from e
             if key is not None:
-                rid = keyed_id(key, body or summary, occurred_at)
+                rid = keyed_id(key, body or summary, occurred_at, (topics or []) if by_topics else ())
                 if self.store.record_path(rid).exists():
                     row = conn.execute("SELECT key FROM records WHERE id=?", (rid,)).fetchone()
                     if not row or row["key"] != key:
@@ -315,7 +318,10 @@ class Memory:
                                            {"existing": rid, "key": key, "existing_key": row["key"] if row else None})
                     raise MemoryError_("duplicate_record", f"this key and text are already recorded as '{rid}'",
                                        "nothing to do", {"existing": rid, "key": key})
-            dup = conn.execute("SELECT id FROM records WHERE content_hash=?", (content_hash(rec, body),)).fetchone()
+            # With by_topics the key tells records apart (checked above): the same text under another key, or with
+            # other topics, is not a copy.
+            dup = None if by_topics else conn.execute(
+                "SELECT id FROM records WHERE content_hash=?", (content_hash(rec, body),)).fetchone()
             if dup:
                 raise MemoryError_("duplicate_record", f"the same content is already recorded as '{dup['id']}'",
                                    "nothing to do; if the fact changed, write the new fact with --supersedes",

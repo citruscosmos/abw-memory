@@ -185,7 +185,8 @@ def ingest(
     _out(res, text)
 
 
-def _import(units, *, source: str, author: str, namespace: str, cursor: str | None, dry_run: bool, emit: Path | None) -> dict:
+def _import(units, *, source: str, author: str, namespace: str, cursor: str | None, dry_run: bool, emit: Path | None,
+            detail: bool = False) -> dict:
     """Units to records (or, with --emit, to a file)."""
     from .ingest import ingest as run_ingest
     units = list(units)
@@ -194,19 +195,33 @@ def _import(units, *, source: str, author: str, namespace: str, cursor: str | No
             f.writelines(json.dumps(u, ensure_ascii=False) + "\n" for u in units)
         return {"source": source, "units": len(units), "written_to": str(emit)}
     res = run_ingest(_open[-1], units, source=source, author=author, cursor=cursor, dry_run=dry_run, namespace=namespace)
-    return {"source": source, "counts": res["counts"], "errors": [r for r in res["results"] if r["status"] == "error"]}
+    out = {"source": source, "counts": res["counts"], "errors": [r for r in res["results"] if r["status"] == "error"]}
+    if detail:
+        out["changes"] = [{k: r.get(k) for k in ("ref", "id", "status", "supersedes")} for r in res["results"]
+                          if r["status"] not in ("unchanged", "error")]
+    return out
 
 
 def _import_text(res: dict) -> str:
     if "not_named" in res:
         return f"{res['source']}: {res['not_named']} is not among the works in sources.toml, so nothing was brought in"
     if "counts" not in res:
-        return f"{res['source']}: {res['units']} units written to {res['written_to']}"
+        return f"{res['source']}: {res['units']} units written to {res['written_to']}" + _career_text(res)
     c = res["counts"]
     return (f"{res['source']}: {c['units']} units, added {c['added']} (superseding {c['superseded']}), "
             f"unchanged {c['unchanged']}, duplicate {c['duplicate']}, error {c['error']}"
+            + (f", restored {c['restored']}" if c.get("restored") else "") + _career_text(res)
             + "".join(f"\n  error {r['ref']}: [{r['code']}] {r['message']}" for r in res["errors"][:10])
             + ("".join(f"\n  {label}: {res[k]}" for k, label in (("linked", "tied to entities by name"), ("prs", "tied to pull requests")) if res.get(k))))
+
+
+def _career_text(res: dict) -> str:
+    lines = [f"{'restore' if 'restore' in r['status'] else 'replace' if r['supersedes'] else 'add'} {r['ref']}" for r in res.get("changes", [])]
+    for g in res.get("gone", []):
+        mark = f", STILL MARKED {'、'.join(g['topics'])}" if g["topics"] else ""
+        lines.append(f"not in the file any more, kept in memory{mark}: {g['ref']}   (to take it back: withdrawn = true)")
+    lines += [f"real name in the file, kept out of the records: {where}" for where in res.get("real_names", [])]
+    return "".join(f"\n  {ln}" for ln in lines)
 
 
 def _link_names(m: Memory) -> int:
@@ -314,6 +329,31 @@ def import_docs(
         units = docs.units(repo, clone, m, paths=conf["paths"], canonical=canon, limit=limit)
         return [_import(units, source=f"docs:{repo}", author="amem import docs", namespace=docs.NS,
                         cursor=docs.git(clone, "rev-parse", "HEAD").strip(), dry_run=dry_run, emit=emit)]
+    _done(_run(go))
+
+
+@import_app.command("career")
+def import_career(
+    file: Annotated[Path, typer.Argument(help="The career in the form of examples/career/ (TOML).")],
+    dry_run: Annotated[bool, typer.Option(help="Only say what would be added or replaced.")] = False,
+    emit: Annotated[Optional[Path], EMIT] = None,
+):
+    """A person's projects, achievements, skills, certifications and own works, from one TOML file."""
+    from .adapters import career, config
+
+    def go():
+        m = _mem()
+        m.index.sync()
+        c = career.load(file)
+        if c.person not in config.load(_state["root"]).get("career", {}).get("people", []):
+            raise MemoryError_("not_named", f"sources.toml does not name {c.person}", f'add "{c.person}" to people under [career]')
+        m.store.get_entity(c.person)
+        units = career.units(c, m, source=file.name)
+        career.check_real_names(c, units)
+        lost = career.gone(c, units, m)
+        res = _import(units, source=f"career:{c.person}", author="amem import career", namespace=career.NS, cursor=None,
+                      dry_run=dry_run, emit=emit, detail=True)
+        return [{**res, "gone": lost, "real_names": list(career.real_names(c))}]
     _done(_run(go))
 
 
