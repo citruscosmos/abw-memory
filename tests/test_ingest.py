@@ -1,3 +1,4 @@
+import shutil
 import json
 
 import pytest
@@ -133,3 +134,42 @@ def test_id_collision_is_reported_not_dropped(mem, monkeypatch):
     with pytest.raises(MemoryError_) as e:
         mem.add(type="fact", summary="三つ目", key="k3", scope="t")
     assert e.value.code == "id_collision"
+
+
+def test_decisions_that_come_in_as_files_are_picked_up(tmp_path):
+    """Two clones of one memory: what is decided in one shows in the other after its journals are copied over."""
+    here, there = tmp_path / "here", tmp_path / "there"
+    Store(here).init()
+    a = Memory(str(here)).open()
+    a.entity_add("system", "devvm")
+    ids = [a.add(type="fact", summary=s, author="t")["id"] for s in ("一つ目の事実", "二つ目の事実", "三つ目の事実")]
+    shutil.copytree(here, there)
+    b = Memory(str(there)).open()
+    links = lambda m, kind: [tuple(r) for r in m.index.conn.execute("SELECT src, dst FROM links WHERE kind=? ORDER BY 1, 2", (kind,))]  # noqa: E731
+    carry = lambda: [shutil.copy(p, there / "journal") for p in (here / "journal").glob("*.jsonl")]  # noqa: E731
+    same = lambda: {k: links(b, k) == links(a, k) for k in ("supersedes", "same_as")}  # noqa: E731
+
+    a.annotate_supersedes(ids[1], ids[0])
+    a.annotate_same(ids[1], ids[2])
+    carry()
+    b.index.sync()
+    assert links(b, "supersedes") == [(ids[1], ids[0])] and all(same().values())
+    a.annotate_supersedes(ids[1], ids[0], undo=True)
+    carry()
+    b.index.sync()
+    assert links(b, "supersedes") == []
+    a.scope_subject("global", "system/devvm")  # a rule names no record
+    carry()
+    b.index.sync()
+    assert {r["subject"] for r in b.index.conn.execute("SELECT subject FROM records")} == {"system/devvm"}
+    (there / "journal" / "annotations.jsonl").unlink()  # taken back with git
+    b.index.sync()
+    assert links(b, "same_as") == [] and not any(r["subject"] for r in b.index.conn.execute("SELECT subject FROM records"))
+
+
+def test_an_unchanged_memory_rereads_no_record(mem, monkeypatch):
+    ids = [mem.add(type="fact", summary=s, author="t")["id"] for s in ("一つ目の事実", "二つ目の事実")]
+    mem.annotate_supersedes(ids[1], ids[0])
+    mem.index.sync()
+    monkeypatch.setattr(mem.index, "_index_file", lambda *a: pytest.fail("read a record again"))
+    mem.index.sync()
