@@ -8,6 +8,7 @@ import json
 import re
 import os
 import sqlite3
+import sys
 from pathlib import Path
 
 from pydantic import ValidationError
@@ -102,9 +103,14 @@ class Index:
         self._overlay = None
         self._ann = None
         self.store.index_dir.mkdir(parents=True, exist_ok=True)
-        tmp = self.path.with_suffix(".db.new")
-        if tmp.exists():
-            tmp.unlink()
+        tmp = self.path.with_suffix(f".db.new-{os.getpid()}")  # two commands may find out at once that it is needed
+        tmp.unlink(missing_ok=True)
+        try:
+            return self._build(tmp)
+        finally:
+            tmp.unlink(missing_ok=True)
+
+    def _build(self, tmp: Path) -> dict:
         conn = self._open(tmp)
         conn.executescript(_SCHEMA)
         conn.execute("INSERT INTO meta VALUES('schema', ?)", (SCHEMA_VERSION,))
@@ -130,6 +136,12 @@ class Index:
         conn = self.conn
         decided = self._journal_changes(conn)  # before the files: what is read below uses the new lines
         known = {r["path"]: r for r in conn.execute("SELECT * FROM files")}
+        # Reading a record again in place takes about 7 times as long as in a fresh index.
+        if decided is not None and (decided[0] is None or len(decided[0]) * 7 > max(len(known), 1000)):
+            if len(known) > 1000:
+                print("amem: many records changed in the journals; making the index again", file=sys.stderr)
+            self.rebuild()
+            return {"changed": len(known), "removed": 0}
         seen: set[str] = set()
         touched: set[str] = set()
         changed = 0
@@ -180,9 +192,9 @@ class Index:
             conn.execute("INSERT OR REPLACE INTO meta VALUES(?, ?)", (f"journal:{name}", text))
             conn.execute("INSERT OR REPLACE INTO meta VALUES(?, ?)", (f"journal-stamp:{name}", stamp))
 
-    def _journal_changes(self, conn: sqlite3.Connection) -> tuple[set[str], dict] | None:
-        """(records named by journal lines the index has not seen or that are gone, the journals as read).
-        None: nothing changed."""
+    def _journal_changes(self, conn: sqlite3.Connection) -> tuple[set[str] | None, dict] | None:
+        """(records whose journal lines changed since the index was made; None: any of them, the journals as
+        read). None alone: nothing changed."""
         kept = {r["k"]: r["v"] for r in conn.execute("SELECT k, v FROM meta WHERE k LIKE 'journal-stamp:%'")}
         if all(kept.get(f"journal-stamp:{n}") == self._stamp(self.store.journal_dir / f"{n}.jsonl") for n in self._JOURNALS):
             return None
@@ -192,13 +204,15 @@ class Index:
         out: set[str] = set()
         for name, (_, text) in journals.items():
             row = conn.execute("SELECT v FROM meta WHERE k=?", (f"journal:{name}",)).fetchone()
-            new, old = text.splitlines(), row["v"].splitlines() if row else []
-            diff = set(new) ^ set(old)
-            entries = [json.loads(ln) for ln in diff if ln.strip()]
-            # No telling which records: an index made before this was kept, lines in another order, a rule for a scope.
-            if row is None or (not diff and new != old) or any("record" not in e for e in entries):
-                out |= {r["id"] for r in conn.execute("SELECT id FROM records")}
-            out |= {e[k] for e in entries for k in ("record", "other") if e.get(k)}
+            if row is None:  # an index made before the journals were kept
+                return None, journals
+            # The last line on a record decides, so everything after the first difference counts, on both sides.
+            new, old = self.store.parse_journal(name, text), self.store.parse_journal(name, row["v"])
+            n = next((i for i, (a, b) in enumerate(zip(new, old)) if a != b), min(len(new), len(old)))
+            for e in new[n:] + old[n:]:
+                if "record" not in e:  # a rule for a scope
+                    return None, journals
+                out |= {e[k] for k in ("record", "other") if e.get(k)}
         return out, journals
 
     def _reread(self, conn: sqlite3.Connection, rids) -> None:
@@ -472,13 +486,7 @@ class Index:
 
     def reindex_all_records(self) -> None:
         """Re-read every record (after a rule that may touch many of them changed)."""
-        self._overlay = None
-        self._ann = None
-        conn = self.conn
-        journals = self._read_journals()
-        self._reread(conn, [r["id"] for r in conn.execute("SELECT id FROM records").fetchall()])
-        self._keep_journals(conn, journals)
-        conn.commit()
+        self.rebuild()
 
     # -- incremental writes used by the tool ------------------------------
     def add_file(self, path: Path, kind: str) -> None:

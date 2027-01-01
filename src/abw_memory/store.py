@@ -197,7 +197,22 @@ class Store:
         path = self.journal_dir / f"{name}.jsonl"
         if not path.exists():
             return []
-        return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]
+        return self.parse_journal(name, path.read_text(encoding="utf-8"))
+
+    def parse_journal(self, name: str, text: str) -> list[dict]:
+        out = []
+        for n, line in enumerate(text.split("\n"), 1):
+            if line.strip():
+                try:
+                    entry = json.loads(line)
+                except json.JSONDecodeError:
+                    entry = None
+                if not isinstance(entry, dict):
+                    raise MemoryError_("bad_journal", f"{self.journal_dir / name}.jsonl, line {n} cannot be read",
+                                       "after a git conflict, keep the lines of both sides and take out the marks (<<<<<<<, =======, "
+                                       ">>>>>>>); a line that was cut off can be taken out")
+                out.append(entry)
+        return out
 
 
 def describe_validation(err: ValidationError) -> str:
