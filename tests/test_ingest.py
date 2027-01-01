@@ -173,3 +173,37 @@ def test_an_unchanged_memory_rereads_no_record(mem, monkeypatch):
     mem.index.sync()
     monkeypatch.setattr(mem.index, "_index_file", lambda *a: pytest.fail("read a record again"))
     mem.index.sync()
+
+
+@pytest.mark.parametrize("bad", ['{"op": "supersedes", "rec', "<<<<<<< HEAD", "12"])
+def test_a_journal_line_that_cannot_be_read_is_named(mem, bad):
+    ids = [mem.add(type="fact", summary=s, author="t")["id"] for s in ("一つ目の事実", "二つ目の事実")]
+    mem.annotate_supersedes(ids[1], ids[0])
+    path = mem.store.journal_dir / "annotations.jsonl"
+    path.write_text(path.read_text(encoding="utf-8") + bad + "\n", encoding="utf-8")
+    res = CliRunner().invoke(app, ["--root", str(mem.store.root), "--json", "search", "事実"])
+    err = json.loads(res.stdout)
+    assert err["error"] == "bad_journal" and "annotations.jsonl, line 2" in err["message"]
+
+
+def test_the_same_line_again_from_elsewhere_still_decides(mem):
+    a, b, c = (mem.add(type="fact", summary=s, author="t")["id"] for s in ("一つ目の事実", "二つ目の事実", "三つ目の事実"))
+    on, off = ({"at": "2026-01-01T00:00:00+09:00", "op": op, "record": b, "old": a} for op in ("supersedes", "not_supersedes"))
+    path = mem.store.journal_dir / "annotations.jsonl"
+    put = lambda es: path.write_text("".join(json.dumps(e) + "\n" for e in es), encoding="utf-8")  # noqa: E731
+    put([on, off])
+    mem.index.sync()
+    assert mem.index.superseded_by(a) == []
+    put([on, off, on, {**on, "record": c, "old": b}])
+    mem.index.sync()
+    assert mem.index.superseded_by(a) == [b] and mem.index.superseded_by(b) == [c]
+
+
+def test_an_index_from_before_the_journals_were_kept_is_made_again(mem):
+    a, b = (mem.add(type="fact", summary=s, author="t")["id"] for s in ("一つ目の事実", "二つ目の事実"))
+    mem.store.journal("annotations", {"op": "supersedes", "record": b, "old": a})
+    mem.index.conn.execute("DELETE FROM meta WHERE k LIKE 'journal%'")
+    mem.index.conn.commit()
+    mem.index.sync()
+    assert mem.index.superseded_by(a) == [b]
+    assert [p.name for p in mem.store.index_dir.glob("*.new*")] == []
