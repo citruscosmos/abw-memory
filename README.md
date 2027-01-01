@@ -81,7 +81,7 @@ uv run amem lint                   # おかしな所を調べる
 
 2 回目からは、変わった分だけが足されます。台帳（人やプロジェクト）は `amem entity add` で育てます。台帳に足した名前は、`amem entity scan --apply` で前の記録にも結び付きます。
 
-リポジトリの文書を入れる `amem import docs`、名前が変わったり作り直されたりしたリポジトリの扱い、ほかの元（メール、ノートなど）をつなぐ形は、[docs/reference.md](docs/reference.md#元から取り込む) にあります。
+リポジトリの文書を入れる `amem import docs`、職務経歴書の内容を 1 件ずつの事実にする `amem import career`、名前が変わったり作り直されたりしたリポジトリの扱い、ほかの元（メール、ノートなど）をつなぐ形は、[docs/reference.md](docs/reference.md#元から取り込む) にあります。
 
 ## 🤖 エージェントから使う
 

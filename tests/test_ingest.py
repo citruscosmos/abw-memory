@@ -50,7 +50,7 @@ def test_ingest_twice_adds_nothing_and_keeps_ids(mem):
     assert r1["counts"]["added"] == 2
     r2 = ingest(mem, _units(["一つ目の段落です。", "二つ目の段落です。"]), source="notes")
     assert r2["counts"] == {"units": 2, "added": 0, "unchanged": 2, "duplicate": 0, "superseded": 0, "error": 0,
-                            "date_differs": 0}
+                            "date_differs": 0, "restored": 0}
     assert [r["id"] for r in r1["results"]] == [r["id"] for r in r2["results"]]
     assert last_import(mem, "notes")["counts"]["unchanged"] == 2
 

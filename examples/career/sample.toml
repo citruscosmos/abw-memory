@@ -1,0 +1,105 @@
+# 架空の人の経歴。人物・会社・製品は実在しない。
+
+person = "person/sato-hanako"
+skill_scale = "5 段階。1: 学んだ、3: 一人でできる、5: 人に教えられる"
+
+[[projects]]
+slug = "label-printer"
+name = "業務用ラベルプリンターの制御ソフト"
+start = "2018-04"
+end = "2020-09"
+company = "組み込み開発の受託会社"
+company_real = "株式会社みかづき電子"
+client = "大手事務機メーカー"
+client_real = "ほしぞら事務機株式会社"
+field = "事務機器"
+overview = "店舗で使うラベルプリンターの、用紙送りと印字を制御するソフトを作った。"
+phases = ["詳細設計", "実装", "結合テスト"]
+duties = "用紙送りのモーター制御と、印字位置の補正。"
+role = "担当者"
+team = "6 人"
+languages = ["C"]
+os = ["FreeRTOS"]
+devices = ["Cortex-M4 のマイコン"]
+tools = ["Git", "オシロスコープ"]
+
+[[projects.achievements]]
+slug = "paper-jam"
+text = "紙送りの加減速を見直し、紙詰まりを 1,000 枚あたり 4 回から 1 回未満に減らした。"
+date = "2019-11"
+topics = ["公開可"]
+
+[[projects.achievements]]
+slug = "test-bench"
+text = "実機なしで動く試験の環境を作り、回帰テストを 2 日から 3 時間に縮めた。"
+
+[[projects]]
+slug = "greenhouse"
+name = "温室の環境を測るセンサー端末"
+start = "2020-10"
+end = "2023-03"
+company = "組み込み開発の受託会社"
+company_real = "株式会社みかづき電子"
+client = "農業機器メーカー"
+field = "農業"
+overview = "温度・湿度・日射を測り、無線でまとめて送る電池駆動の端末。"
+phases = ["要件定義", "基本設計", "実装", "量産の立ち上げ"]
+role = "ソフトウェアのリーダー"
+team = "4 人"
+languages = ["C", "Python"]
+devices = ["BLE のマイコン", "温湿度センサー"]
+tools = ["Git", "KiCad"]
+
+[[projects.achievements]]
+slug = "battery"
+text = "待機中の電流を 1/5 にし、電池の交換を 3 か月に 1 回から年 1 回にした。"
+
+[[projects]]
+slug = "delivery-robot"
+name = "屋内の配送ロボット"
+start = "2023-04"
+ongoing = true
+company = "ロボットの開発会社"
+field = "ロボット"
+overview = "病院の中で薬や検体を運ぶロボットの、自己位置推定と運行管理。"
+phases = ["要件定義", "基本設計", "実装", "実地試験"]
+role = "技術の責任者"
+team = "10 人"
+languages = ["C++", "Python"]
+os = ["Ubuntu"]
+devices = ["2D LiDAR"]
+tools = ["ROS 2", "Docker"]
+
+[[skills]]
+slug = "c"
+name = "C"
+start = "2018-04"
+end = "2023-03"
+level = "4"
+
+[[skills]]
+slug = "ros2"
+name = "ROS 2"
+start = "2023-04"
+ongoing = true
+level = "3"
+
+[[certifications]]
+slug = "embedded-systems"
+name = "組み込み技術者の認定（架空）"
+acquired = "2019-06"
+
+[[certifications]]
+slug = "radio-operator"
+name = "無線の資格（架空）"
+acquired = "2021-02"
+
+[[works]]
+slug = "plant-lamp"
+name = "植物の育成ライト"
+start = "2022-05"
+end = "2022-08"
+overview = "日の出と日の入りに合わせて、明るさを変える小さなライト。"
+url = "https://example.com/plant-lamp"
+languages = ["Python"]
+devices = ["Raspberry Pi Pico"]
