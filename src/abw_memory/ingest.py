@@ -181,9 +181,10 @@ def ingest(mem: Memory, units: Iterable[dict], *, source: str, author: str | Non
         kw["related"] = [ref_id[r] for r in u.get("related") or [] if r in ref_id and exists(ref_id[r])] or None
         kw["supersedes"] = pairs.get(p["id"]) or None
         if dry_run:
+            sup = kw["supersedes"] or (_current(mem, p["key"]) if u.get("key") else None) or None
             counts["added"] += 1
-            results.append({"ref": p["ref"], "id": p["id"], "status": "would_add",
-                            "supersedes": kw["supersedes"] or (_current(mem, p["key"]) if u.get("key") else None) or None})
+            counts["superseded"] += len(sup or [])
+            results.append({"ref": p["ref"], "id": p["id"], "status": "would_add", "supersedes": sup})
             continue
         try:
             res = mem.add(key=p["key"], by_topics=bool(u.get("key") and u.get("by_topics")), check_similar=False, sync=False, **kw)

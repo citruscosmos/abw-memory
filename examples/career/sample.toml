@@ -1,6 +1,7 @@
 # 架空の人の経歴。人物・会社・製品は実在しない。
 
 person = "person/sato-hanako"
+real_aliases = ["HOSHIZORA", "みかづき"]
 skill_scale = "5 段階。1: 学んだ、3: 一人でできる、5: 人に教えられる"
 
 [[projects]]
@@ -69,6 +70,8 @@ languages = ["C++", "Python"]
 os = ["Ubuntu"]
 devices = ["2D LiDAR"]
 tools = ["ROS 2", "Docker"]
+public_text = "病院の中で薬や検体を運ぶロボットを、要件定義から実地試験まで担当しています。"
+public_topics = ["公開可"]
 
 [[skills]]
 slug = "c"

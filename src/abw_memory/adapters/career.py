@@ -7,6 +7,8 @@ examples/career/. Word or PDF files are not read: write them over into this form
   so an edited text replaces the record of that item and the order in the file does not matter.
 - A record tells its period in the text, and is dated by its beginning (an achievement: its own date, if any).
 - ``topics`` are taken as written; changing only them also makes a new record (``by_topics``).
+- ``public_text`` makes a second record (``<key>/public``) that holds this text and nothing else of the item,
+  with ``public_topics``: so the whole of the item need not go out when only a part may.
 - ``company_real`` and ``client_real`` never get into a record. A text that holds one of them is an error.
 - An item that is no longer in the file stays in memory and is reported; ``withdrawn = true`` takes it back.
 """
@@ -26,6 +28,7 @@ from .chunks import Names
 
 NS = "career"
 WITHDRAWN = "取り下げ"
+PUBLIC = "外向けの文"
 MONTH = r"^\d{4}(-(0[1-9]|1[0-2])(-(0[1-9]|[12]\d|3[01]))?)?$"
 COMPANY_FORMS = re.compile(r"株式会社|有限会社|合同会社|[(（][株有同][)）]|[㈱㈲]")
 
@@ -46,7 +49,17 @@ class Item(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
     slug: Slug
     topics: list[str] = []
+    public_text: Text = None
+    public_topics: list[str] = []
     withdrawn: bool = False
+
+    @model_validator(mode="after")
+    def _public(self):
+        if self.public_topics and not self.public_text:
+            raise ValueError(f"{self.slug}: public_topics needs a public_text")
+        if self.public_text and (both := sorted(set(self.topics) & set(self.public_topics))):
+            raise ValueError(f"{self.slug}: '{both[0]}' is in topics and in public_topics; in topics it would mark the whole item")
+        return self
 
 
 class Named(Item):
@@ -122,6 +135,7 @@ class Career(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
     person: str
     skill_scale: Text = None
+    real_aliases: list[str] = []
     projects: list[Project] = []
     skills: list[Skill] = []
     certifications: list[Certification] = []
@@ -171,16 +185,23 @@ def units(career: Career, mem, *, source: str) -> list[dict]:
     out: list[dict] = []
 
     def put(ref: str, kind: str, item, head: str, *parts, type_: str, at=None, until=None, related=()):
+        whole = "\n\n".join(p for p in (head, *parts) if p)
+        one(ref, item.withdrawn, head, whole, [kind, *item.topics], type_, at, until, related)
+        # Without a public text any more, the one in memory is taken back: it must not stay out there unseen.
+        text = item.public_text or ""
+        one(f"{ref}/public", item.withdrawn or not text, f"{kind} {ref} の外向けの文" if not text or item.withdrawn else "",
+            text, [kind, PUBLIC, *item.public_topics], type_, at, until, [ref])
+
+    def one(ref, withdrawn, head, body, topics, type_, at, until, related):
         u = {"key": f"{career.person}/{ref}", "ref": ref, "scope": career.person.replace("person/", "career/", 1),
              "source": f"{source}#{ref}", "subject": career.person, "by_topics": True}
-        if item.withdrawn:
+        if withdrawn:
             if mem.index.conn.execute("SELECT 1 FROM records WHERE key=?", (f"{NS}:{u['key']}",)).fetchone():
                 out.append({**u, "type": "event", "summary": f"{WITHDRAWN}: {head}", "body": f"{WITHDRAWN}: {head}",
-                            "topics": [kind, WITHDRAWN]})
+                            "topics": [topics[0], WITHDRAWN]})
             return
-        body = "\n\n".join(p for p in (head, *parts) if p)
-        out.append({**u, "type": type_, "summary": head, "body": body, "occurred_at": at, "occurred_until": until,
-                    "topics": [kind, *item.topics], "related": list(related), **names(body)})
+        out.append({**u, "type": type_, "summary": head or body, "body": body, "occurred_at": at, "occurred_until": until,
+                    "topics": topics, "related": list(related), **names(body)})
 
     for p in career.projects:
         ref = f"projects/{p.slug}"
@@ -217,7 +238,8 @@ def _holds(text: str, name: str) -> bool:
 
 def check_real_names(career: Career, us: list[dict]) -> None:
     """No real name in anything that is written. The message says where, not the name."""
-    for where, name in real_names(career).items():
+    aliases = {f"real_aliases[{i}]": n.strip() for i, n in enumerate(career.real_aliases, 1) if n.strip()}
+    for where, name in {**real_names(career), **aliases}.items():
         forms = {name, COMPANY_FORMS.sub("", name).strip()} - {""}
         for u in us:
             text = "\n".join([u["key"], u["source"], u["summary"], u["body"], *u["topics"]])

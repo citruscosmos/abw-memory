@@ -66,7 +66,7 @@ def edit(text, old, new):
 
 def test_each_item_is_a_record_that_stands_alone(cv):
     res = cv(SAMPLE)
-    assert nonzero(res) == {"added": 11} and res["gone"] == []
+    assert nonzero(res) == {"added": 12} and res["gone"] == []
     got = current(cv.root)
     rec, body = got["projects/delivery-robot"]
     assert (rec.occurred_at, rec.occurred_until, rec.subject) == ("2023-04", None, "person/sato-hanako")
@@ -88,33 +88,54 @@ def test_a_tool_is_found_with_its_project_and_period(cv):
     assert [h["summary"] for h in hits] == ["案件: 温室の環境を測るセンサー端末（2020-10〜2023-03）"]
 
 
+def test_a_public_text_is_a_record_of_its_own(cv):
+    cv(SAMPLE)
+    got = current(cv.root)
+    rec, body = got["projects/delivery-robot/public"]
+    text = "病院の中で薬や検体を運ぶロボットを、要件定義から実地試験まで担当しています。"
+    assert (rec.summary, body.strip()) == (text, text) and rec.topics == ["案件", "外向けの文", "公開可"]
+    assert "公開可" not in got["projects/delivery-robot"][0].topics
+    res = cv(edit(SAMPLE, 'team = "10 人"', 'team = "12 人"'))
+    assert [c["ref"] for c in res["changes"]] == ["projects/delivery-robot"]
+    cv(SAMPLE)
+    without = re.sub(r"(?m)^public_.*\n", "", SAMPLE)
+    for toml, n in ((without, {"added": 1, "superseded": 1, "unchanged": 11}), (without, {"unchanged": 12}),
+                    (SAMPLE, {"restored": 1, "unchanged": 11})):
+        assert nonzero(cv(toml)) == n
+        rec, body = current(cv.root)["projects/delivery-robot/public"]
+        assert ("公開可" in rec.topics) is ("病院" in rec.summary + body) is (toml is SAMPLE)
+    cv(edit(SAMPLE, 'slug = "delivery-robot"', 'slug = "delivery-robot"\nwithdrawn = true'))
+    assert not [k for k, (r, _) in current(cv.root).items() if "公開可" in r.topics and "delivery-robot" in k]
+
+
 def test_again_or_in_another_order_changes_nothing(cv):
     cv(SAMPLE)
-    assert nonzero(cv(SAMPLE)) == {"unchanged": 11}
+    assert nonzero(cv(SAMPLE)) == {"unchanged": 12}
     head, *items = re.split(r"(?m)^(?=\[\[(?!projects\.))", SAMPLE)
-    assert nonzero(cv(head + "\n".join(reversed(items)))) == {"unchanged": 11}
+    assert nonzero(cv(head + "\n".join(reversed(items)))) == {"unchanged": 12}
 
 
 def test_an_edited_achievement_replaces_only_itself(cv):
     cv(SAMPLE)
     text = edit(SAMPLE, "2 日から 3 時間", "2 日から 2 時間")
     dry = cv(text, "--dry-run")
+    assert nonzero(dry) == {"added": 1, "superseded": 1, "unchanged": 11}
     assert [(c["ref"], bool(c["supersedes"])) for c in dry["changes"]] == [("projects/label-printer/achievements/test-bench", True)]
-    assert nonzero(cv(text)) == {"added": 1, "superseded": 1, "unchanged": 10}
+    assert nonzero(cv(text)) == {"added": 1, "superseded": 1, "unchanged": 11}
     assert "2 時間" in current(cv.root)["projects/label-printer/achievements/test-bench"][1]
 
 
 def test_a_mark_goes_on_and_off_and_on(cv):
-    plain = edit(SAMPLE, 'topics = ["公開可"]\n', "")
+    plain = edit(SAMPLE, '\ntopics = ["公開可"]\n', "\n")
     marked = lambda: "公開可" in current(cv.root)[PAPER_JAM][0].topics  # noqa: E731
     cv(plain)
     assert not marked()
-    assert nonzero(cv(SAMPLE)) == {"added": 1, "superseded": 1, "unchanged": 10} and marked()
+    assert nonzero(cv(SAMPLE)) == {"added": 1, "superseded": 1, "unchanged": 11} and marked()
     assert nonzero(cv(plain, "--dry-run"))["restored"] == 1 and marked()
     for text, on in ((plain, False), (SAMPLE, True), (plain, False)):
-        assert nonzero(cv(text)) == {"restored": 1, "unchanged": 10}
+        assert nonzero(cv(text)) == {"restored": 1, "unchanged": 11}
         assert marked() is on
-        assert nonzero(cv(text)) == {"unchanged": 11}
+        assert nonzero(cv(text)) == {"unchanged": 12}
 
 
 def test_going_back_over_several_versions(tmp_path):
@@ -149,21 +170,21 @@ def test_an_item_left_out_stays_and_is_reported_and_can_be_withdrawn(cv):
     end = SAMPLE.index('[[projects]]\nslug = "delivery-robot"')
     res = cv(SAMPLE[:start] + SAMPLE[end:])
     both = ["projects/greenhouse", "projects/greenhouse/achievements/battery"]
-    assert res["gone"] == both and nonzero(res) == {"unchanged": 9}
+    assert res["gone"] == both and nonzero(res) == {"unchanged": 10}
     assert set(both) <= set(current(cv.root))
     withdrawn = edit(SAMPLE, 'slug = "greenhouse"', 'slug = "greenhouse"\nwithdrawn = true')
-    assert nonzero(cv(withdrawn)) == {"added": 2, "superseded": 2, "unchanged": 9}
+    assert nonzero(cv(withdrawn)) == {"added": 2, "superseded": 2, "unchanged": 10}
     for k in both:
         rec, body = current(cv.root)[k]
         assert "取り下げ" in rec.topics and "KiCad" not in body
-    assert nonzero(cv(withdrawn)) == {"unchanged": 11}
+    assert nonzero(cv(withdrawn)) == {"unchanged": 12}
     assert cv(SAMPLE[:start] + SAMPLE[end:])["gone"] == []  # already taken back: nothing to report
     assert nonzero(cv(SAMPLE))["restored"] == 2
 
 
 def test_withdrawing_what_was_never_brought_in_adds_nothing(cv):
     res = cv(edit(SAMPLE, 'slug = "radio-operator"', 'slug = "radio-operator"\nwithdrawn = true'))
-    assert nonzero(res) == {"added": 10}
+    assert nonzero(res) == {"added": 11}
 
 
 def test_real_names_stay_out(cv, tmp_path):
@@ -174,7 +195,7 @@ def test_real_names_stay_out(cv, tmp_path):
     cv(SAMPLE, "--emit", str(tmp_path / "units.jsonl"))
     written = [p for d in ("records", "journal") for p in (cv.root / d).rglob("*") if p.is_file()] + [tmp_path / "units.jsonl"]
     for p in written:
-        assert not re.search("みかづき|ほしぞら", p.read_text(encoding="utf-8"))
+        assert not re.search("みかづき|ほしぞら|(?i:hoshizora)", p.read_text(encoding="utf-8"))
     assert "大手事務機メーカー" in current(cv.root)["projects/label-printer"][1]
 
 
@@ -182,18 +203,20 @@ def test_real_names_stay_out(cv, tmp_path):
     ("店舗で使う", "ほしぞら事務機の店舗で使う"),                       # without the form of the company
     ("紙送りの加減速", "ほしぞら 事務機（株）の紙送りの加減速"),
     ('name = "植物の育成ライト"', 'name = "みかづき電子のライト"'),   # in another item
-    ('topics = ["公開可"]', 'topics = ["みかづき電子"]'),
+    ('\ntopics = ["公開可"]', '\ntopics = ["みかづき電子"]'),
+    ("店舗で使う", "みかづきの店舗で使う"),                             # another way to write it
+    ("病院の中で薬や検体を運ぶロボットを、", "Hoshizora のロボットを、"),  # in a public text
 ])
 def test_a_real_name_in_a_text_stops_everything(cv, old, new):
     res = cv(edit(SAMPLE, old, new), code=2)
-    assert res["error"] == "real_name" and not re.search("みかづき|ほしぞら", json.dumps(res, ensure_ascii=False))
+    assert res["error"] == "real_name" and not re.search("みかづき|ほしぞら|(?i:hoshizora)", json.dumps(res, ensure_ascii=False))
     assert current(cv.root) == {}
 
 
 def test_a_latin_real_name_is_found_in_a_slug(cv):
     text = edit(SAMPLE, '"ほしぞら事務機株式会社"', '"Hoshi"')
     assert cv(text.replace('"label-printer"', '"hoshi-printer"'), code=2)["error"] == "real_name"
-    assert cv(text.replace('"label-printer"', '"hoshino-printer"'))["counts"]["added"] == 11
+    assert cv(text.replace('"label-printer"', '"hoshino-printer"'))["counts"]["added"] == 12
 
 
 @pytest.mark.parametrize("old,new,say", [
@@ -206,6 +229,8 @@ def test_a_latin_real_name_is_found_in_a_slug(cv):
     ('slug = "greenhouse"', 'slug = "label-printer"', "used twice"),
     ('slug = "greenhouse"', 'slug = "Green House"', "pattern"),
     ('slug = "greenhouse"\n', "", "slug"),
+    ('public_topics = ["公開可"]', 'public_topics = ["公開可"]\ntopics = ["公開可"]', "whole item"),
+    ('public_text = "病院', '# "病院', "needs a public_text"),
     ('skill_scale = "5 段階。1: 学んだ、3: 一人でできる、5: 人に教えられる"', "", "scale"),
 ])
 def test_mistakes_are_errors(cv, old, new, say):

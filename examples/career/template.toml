@@ -3,10 +3,12 @@
 # - slug は変えない名前（英小文字・数字・ハイフン）。文を直しても、並べ替えても、同じ項目だと分かる。
 # - 年月は "2024-04" の形（"2024" や "2024-04-01" でもよい）。続いているものは end を書かず、ongoing = true にする。
 # - topics に書いた印は、その項目の記録だけに付く。案件に付けても、実績には付かない。
+# - 項目の一部だけを外に出すときは、topics ではなく public_text と public_topics に書く。
 # - *_real（実名）は記録に出ない。住所・生年月日・電話・メール・最寄り駅・単価の項目はない。文の中にも書かない。
 
 person = ""                # 台帳の ID（person/…）。sources.toml の [career] people にも書く
 skill_scale = ""           # 自己評価の物差し（スキルに共通）
+real_aliases = []          # 記録に入れてはいけない、実名の別の書き方（略称、英語の表記）。文にあれば止まる
 
 [[projects]]               # 案件。件数分くり返す
 slug = ""
@@ -29,6 +31,8 @@ os = []
 devices = []               # 機器・マイコン
 tools = []
 topics = []
+public_text = ""           # 外に出す文。この文だけの記録が別にできる
+public_topics = []         # その記録に付ける印
 withdrawn = false          # true にすると、取り込み済みの記録を取り下げる（実績も一緒に）
 
 [[projects.achievements]]  # すぐ上の案件の実績。件数分くり返す
@@ -36,6 +40,8 @@ slug = ""
 text = ""
 date = ""                  # 実績の年月。なければ案件の期間で扱う
 topics = []
+public_text = ""
+public_topics = []
 withdrawn = false
 
 [[skills]]
@@ -48,6 +54,8 @@ experience = ""            # 期間を年月で書けないとき（例: 通算 
 level = ""                 # 自己評価。物差しが要る
 scale = ""                 # この項目だけの物差し
 topics = []
+public_text = ""
+public_topics = []
 withdrawn = false
 
 [[certifications]]
@@ -55,6 +63,8 @@ slug = ""
 name = ""
 acquired = ""              # 取得した年月
 topics = []
+public_text = ""
+public_topics = []
 withdrawn = false
 
 [[works]]                  # 個人の開発物
@@ -70,4 +80,6 @@ os = []
 devices = []
 tools = []
 topics = []
+public_text = ""
+public_topics = []
 withdrawn = false
