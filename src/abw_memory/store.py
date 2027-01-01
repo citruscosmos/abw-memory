@@ -187,11 +187,22 @@ class Store:
 
     # -- journal ----------------------------------------------------------
     def journal(self, name: str, entry: dict) -> dict:
+        return self.journal_all(name, [entry])[0]
+
+    def journal_all(self, name: str, entries: list[dict]) -> list[dict]:
+        """Entries that only make sense together: all of them are written, or none."""
         self.journal_dir.mkdir(parents=True, exist_ok=True)
-        entry = {"at": now_iso(), **entry}
-        with open(self.journal_dir / f"{name}.jsonl", "a", encoding="utf-8") as f:
-            f.write(json.dumps(entry, ensure_ascii=False) + "\n")
-        return entry
+        entries = [{"at": now_iso(), **e} for e in entries]
+        data = "".join(json.dumps(e, ensure_ascii=False) + "\n" for e in entries).encode()
+        with open(self.journal_dir / f"{name}.jsonl", "ab", buffering=0) as f:
+            size = f.seek(0, os.SEEK_END)
+            try:
+                if f.write(data) != len(data):
+                    raise OSError(f"could not write all of {name}.jsonl")
+            except BaseException:
+                f.truncate(size)
+                raise
+        return entries
 
     def read_journal(self, name: str) -> list[dict]:
         path = self.journal_dir / f"{name}.jsonl"

@@ -318,9 +318,10 @@ class Memory:
                                            {"existing": rid, "key": key, "existing_key": row["key"] if row else None})
                     raise MemoryError_("duplicate_record", f"this key and text are already recorded as '{rid}'",
                                        "nothing to do", {"existing": rid, "key": key})
-            # Under the same key it is another version of the record (other topics), not a copy.
-            dup = conn.execute("SELECT id FROM records WHERE content_hash=? AND NOT (? AND key IS ?)",
-                               (content_hash(rec, body), by_topics, key)).fetchone()
+            # With by_topics the key tells records apart (checked above): the same text under another key, or with
+            # other topics, is not a copy.
+            dup = None if by_topics else conn.execute(
+                "SELECT id FROM records WHERE content_hash=?", (content_hash(rec, body),)).fetchone()
             if dup:
                 raise MemoryError_("duplicate_record", f"the same content is already recorded as '{dup['id']}'",
                                    "nothing to do; if the fact changed, write the new fact with --supersedes",

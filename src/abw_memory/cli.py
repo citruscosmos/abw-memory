@@ -217,7 +217,9 @@ def _import_text(res: dict) -> str:
 
 def _career_text(res: dict) -> str:
     lines = [f"{'restore' if 'restore' in r['status'] else 'replace' if r['supersedes'] else 'add'} {r['ref']}" for r in res.get("changes", [])]
-    lines += [f"not in the file any more, kept in memory: {ref}   (to take it back: withdrawn = true)" for ref in res.get("gone", [])]
+    for g in res.get("gone", []):
+        mark = f", STILL MARKED {'、'.join(g['topics'])}" if g["topics"] else ""
+        lines.append(f"not in the file any more, kept in memory{mark}: {g['ref']}   (to take it back: withdrawn = true)")
     lines += [f"real name in the file, kept out of the records: {where}" for where in res.get("real_names", [])]
     return "".join(f"\n  {ln}" for ln in lines)
 

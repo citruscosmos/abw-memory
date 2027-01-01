@@ -23,6 +23,11 @@ def test_keyed_id_is_stable_and_folds_whitespace():
     assert keyed_id("k", "t", None) != keyed_id("k2", "t", None)
 
 
+def test_keyed_ids_never_change():
+    """Ids of records that exist already. If this fails, every import adds everything again."""
+    assert keyed_id("me/shop/pull/12", "一つ目の  本文\n二行目", "2026-01-02") == "2026-01-02-6b418cf5983f"
+
+
 def test_random_ids_are_longer(mem):
     rid = mem.add(type="fact", summary="ランダムな ID", scope="t")["id"]
     assert len(rid.split("-")[-1]) == 12

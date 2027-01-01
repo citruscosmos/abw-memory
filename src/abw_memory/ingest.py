@@ -63,13 +63,15 @@ def _current(mem: Memory, key: str) -> list[str]:
 
 
 def _restore(mem: Memory, rid: str, key: str, newer: list[str]) -> None:
-    """Make an older record of a key the current one again: the source went back to its text."""
-    why = {"reason": "the source went back to this text", "by": "amem ingest"}
-    for r in mem.index.conn.execute("SELECT l.src FROM links l JOIN records r ON r.id = l.src "
-                                    "WHERE l.kind='supersedes' AND l.dst=? AND r.key=?", (rid, key)).fetchall():
-        mem.annotate_supersedes(r["src"], rid, undo=True, **why)
-    for n in newer:
-        mem.annotate_supersedes(rid, n, **why)
+    """Make an older record of a key the current one again: the source went back to its text. Written in one go:
+    half of it would leave two current records, or none."""
+    with mem.store.lock():
+        over = [r["src"] for r in mem.index.conn.execute(
+            "SELECT l.src FROM links l JOIN records r ON r.id = l.src WHERE l.kind='supersedes' AND l.dst=? AND r.key=?", (rid, key))]
+        why = {"by": "amem ingest", "reason": "the source went back to this text"}
+        mem.store.journal_all("annotations", [{"op": "not_supersedes", "record": n, "old": rid, **why} for n in over]
+                              + [{"op": "supersedes", "record": rid, "old": n, **why} for n in newer])
+        mem.index.reindex_records([*over, rid])
 
 
 def ingest(mem: Memory, units: Iterable[dict], *, source: str, author: str | None = None,

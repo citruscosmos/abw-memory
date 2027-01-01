@@ -9,7 +9,7 @@ from typer.testing import CliRunner
 from abw_memory.adapters import career, config
 from abw_memory.cli import app
 from abw_memory.ingest import ingest
-from abw_memory.ops import Memory
+from abw_memory.ops import Memory, keyed_id
 from abw_memory.store import MemoryError_, Store
 
 EXAMPLES = Path(__file__).parent.parent / "examples" / "career"
@@ -88,6 +88,77 @@ def test_a_tool_is_found_with_its_project_and_period(cv):
     assert [h["summary"] for h in hits] == ["案件: 温室の環境を測るセンサー端末（2020-10〜2023-03）"]
 
 
+@pytest.mark.parametrize("name", ["Hoshi Zora Inc.", "Hoshi Zora Co., Ltd.", "HoshiZora K.K.", "hoshi-zora LLC"])
+@pytest.mark.parametrize("old,new", [("店舗で使う", "Hoshi Zora向けの"), ('"label-printer"', '"hoshi-zora-printer"')])
+def test_a_latin_company_is_found_without_its_form(cv, name, old, new):
+    text = edit(edit(SAMPLE, '"ほしぞら事務機株式会社"', f'"{name}"'), old, new)
+    if name == "HoshiZora K.K.":
+        text = text.replace("Hoshi Zora向け", "HOSHIZORA向け").replace("hoshi-zora-printer", "hoshizora-printer")
+    assert cv(text, code=2)["error"] == "real_name"
+
+
+def test_a_new_slug_with_the_old_one_withdrawn(cv):
+    """The same text under another slug is a record of its own, not a copy of the one taken back."""
+    cv(SAMPLE)
+    old = re.search(r'(?ms)^\[\[projects.achievements\]\]\nslug = "paper-jam"\n.*?(?=^\[\[)', SAMPLE).group(0)
+    text = edit(SAMPLE, old, old.replace("paper-jam", "paper-jam-fix") + old.replace('"paper-jam"', '"paper-jam"\nwithdrawn = true'))
+    for args in (("--dry-run",), ()):
+        assert nonzero(cv(text, *args)) == {"added": 2, "superseded": 1, "unchanged": 11}
+    got = current(cv.root)
+    assert "公開可" in got[PAPER_JAM + "-fix"][0].topics and got[PAPER_JAM][0].topics == ["実績", "取り下げ"]
+    # every item of a project under a new slug
+    assert nonzero(cv(SAMPLE.replace('"greenhouse"', '"greenhouse-sensor"')))["added"] == 2
+
+
+def test_a_mark_on_a_project_is_not_on_its_achievements_and_is_told_when_left_behind(cv, tmp_path):
+    marked = edit(SAMPLE, 'slug = "greenhouse"', 'slug = "greenhouse"\ntopics = ["公開可", "あ"]')
+    cv(marked)
+    got = current(cv.root)
+    assert got["projects/greenhouse"][0].topics == ["案件", "公開可", "あ"]
+    assert got["projects/greenhouse/achievements/battery"][0].topics == ["実績"]
+    assert nonzero(cv(marked.replace('["公開可", "あ"]', '["あ", "公開可"]'))) == {"unchanged": 12}  # the order of marks says nothing
+    f = tmp_path / "less.toml"
+    f.write_text(SAMPLE[:SAMPLE.index('[[projects]]\nslug = "greenhouse"')] + SAMPLE[SAMPLE.index('[[projects]]\nslug = "delivery-robot"'):], encoding="utf-8")
+    out = CliRunner().invoke(app, ["--root", str(cv.root), "import", "career", str(f)]).stdout
+    assert "STILL MARKED 公開可、あ: projects/greenhouse " in out
+    assert "kept in memory: projects/greenhouse/achievements/battery " in out
+    assert "real name in the file, kept out of the records: projects/label-printer client_real" in out
+
+
+def test_an_end_that_is_not_known_is_not_now(cv):
+    cv(edit(SAMPLE, 'start = "2020-10"\nend = "2023-03"', 'start = "2020-10"'))
+    assert current(cv.root)["projects/greenhouse"][0].summary.endswith("（2020-10〜（終わりは不明））")
+
+
+def test_a_person_who_is_not_in_the_ledger(cv):
+    (cv.root / "sources.toml").write_text('[career]\npeople = ["person/nobody"]\n', encoding="utf-8")
+    assert cv(SAMPLE.replace("person/sato-hanako", "person/nobody"), code=2)["error"] == "unknown_entity"
+
+
+def test_a_turn_back_is_written_whole_or_not_at_all(tmp_path, monkeypatch):
+    Store(tmp_path / "m").init()
+    m = Memory(str(tmp_path / "m")).open()
+    now = lambda: [r["body"].strip() for r in m.index.conn.execute("SELECT body FROM records WHERE id NOT IN (SELECT dst FROM links WHERE kind='supersedes')")]  # noqa: E731
+    go = lambda t: (ingest(m, [{"key": "k", "body": t}], source="t"), m.index.sync())  # noqa: E731
+    go("A"), go("B")
+    import io
+    real = io.FileIO.write
+    monkeypatch.setattr("abw_memory.store.open", lambda *a, **k: Short(*a[:2]) if str(a[0]).endswith("annotations.jsonl") else open(*a, **k), raising=False)
+
+    class Short(io.FileIO):  # a full disk: half of the lines get written
+        def write(self, data):
+            return real(self, bytes(data)[:len(data) // 2])
+
+    with pytest.raises(OSError):
+        go("A")
+    monkeypatch.undo()
+    monkeypatch.setenv("AMEM_VECTOR", "off")
+    m.index.sync()
+    assert now() == ["B"]
+    go("A")
+    assert now() == ["A"]
+
+
 def test_a_public_text_is_a_record_of_its_own(cv):
     cv(SAMPLE)
     got = current(cv.root)
@@ -162,6 +233,7 @@ def test_topics_count_only_when_asked(tmp_path):
     m = Memory(str(tmp_path / "m")).open()
     ingest(m, [{"key": "k", "body": "A", "topics": ["x"]}], source="t")
     assert ingest(m, [{"key": "k", "body": "A", "topics": ["y"]}], source="t")["counts"]["unchanged"] == 1
+    assert m.store.record_path(keyed_id("k", "A", None)).exists()  # the id of the other sources stays as it was
 
 
 def test_an_item_left_out_stays_and_is_reported_and_can_be_withdrawn(cv):
@@ -170,13 +242,13 @@ def test_an_item_left_out_stays_and_is_reported_and_can_be_withdrawn(cv):
     end = SAMPLE.index('[[projects]]\nslug = "delivery-robot"')
     res = cv(SAMPLE[:start] + SAMPLE[end:])
     both = ["projects/greenhouse", "projects/greenhouse/achievements/battery"]
-    assert res["gone"] == both and nonzero(res) == {"unchanged": 10}
+    assert [g["ref"] for g in res["gone"]] == both and nonzero(res) == {"unchanged": 10}
     assert set(both) <= set(current(cv.root))
     withdrawn = edit(SAMPLE, 'slug = "greenhouse"', 'slug = "greenhouse"\nwithdrawn = true')
     assert nonzero(cv(withdrawn)) == {"added": 2, "superseded": 2, "unchanged": 10}
     for k in both:
         rec, body = current(cv.root)[k]
-        assert "取り下げ" in rec.topics and "KiCad" not in body
+        assert rec.topics[1:] == ["取り下げ"] and not re.search("KiCad|温室|電池", rec.summary + body)
     assert nonzero(cv(withdrawn)) == {"unchanged": 12}
     assert cv(SAMPLE[:start] + SAMPLE[end:])["gone"] == []  # already taken back: nothing to report
     assert nonzero(cv(SAMPLE))["restored"] == 2
@@ -215,7 +287,8 @@ def test_a_real_name_in_a_text_stops_everything(cv, old, new):
 
 def test_a_latin_real_name_is_found_in_a_slug(cv):
     text = edit(SAMPLE, '"ほしぞら事務機株式会社"', '"Hoshi"')
-    assert cv(text.replace('"label-printer"', '"hoshi-printer"'), code=2)["error"] == "real_name"
+    res = cv(text.replace('"label-printer"', '"hoshi-printer"'), code=2)
+    assert res["error"] == "real_name" and "hoshi" not in json.dumps(res).lower()
     assert cv(text.replace('"label-printer"', '"hoshino-printer"'))["counts"]["added"] == 12
 
 

@@ -30,7 +30,8 @@ NS = "career"
 WITHDRAWN = "取り下げ"
 PUBLIC = "外向けの文"
 MONTH = r"^\d{4}(-(0[1-9]|1[0-2])(-(0[1-9]|[12]\d|3[01]))?)?$"
-COMPANY_FORMS = re.compile(r"株式会社|有限会社|合同会社|[(（][株有同][)）]|[㈱㈲]")
+COMPANY_FORMS = re.compile(r"(株式|有限|合同|合資|合名)会社|[(（][株有同][)）]|[㈱㈲]|"
+                           r"([\s,]+(inc|incorporated|co|corp|corporation|company|ltd|limited|llc|k\.?k|gmbh)\b\.?)+$", re.I)
 
 
 def _text(v):
@@ -133,7 +134,7 @@ class Work(Period):
 
 class Career(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
-    person: str
+    person: str = Field(min_length=1)
     skill_scale: Text = None
     real_aliases: list[str] = []
     projects: list[Project] = []
@@ -161,9 +162,10 @@ def load(path: Path) -> Career:
     except (OSError, UnicodeDecodeError) as e:
         raise MemoryError_("no_file", f"cannot read {path}: {e}") from e
     except tomllib.TOMLDecodeError as e:
-        raise MemoryError_("bad_career", f"{path}: {e}", 'write texts and months in quotes, e.g. start = "2024-04"') from e
+        raise MemoryError_("bad_career", f"{path}: {e}", 'write texts, numbers and months in quotes, e.g. start = "2024-04"') from e
     except ValidationError as e:
-        raise MemoryError_("bad_career", f"{path}: {describe_validation(e)}", "see examples/career/") from e
+        raise MemoryError_("bad_career", f"{path}: {describe_validation(e)}",
+                           "write texts, numbers and months in quotes; take out the [[…]] blocks you do not use; see examples/career/") from e
 
 
 LABELS = (("company", "所属"), ("client", "顧客"), ("field", "分野"), ("phases", "工程"), ("duties", "担当"), ("role", "立場"),
@@ -186,21 +188,21 @@ def units(career: Career, mem, *, source: str) -> list[dict]:
 
     def put(ref: str, kind: str, item, head: str, *parts, type_: str, at=None, until=None, related=()):
         whole = "\n\n".join(p for p in (head, *parts) if p)
-        one(ref, item.withdrawn, head, whole, [kind, *item.topics], type_, at, until, related)
+        one(ref, item.withdrawn, whole, [kind, *item.topics], type_, at, until, related)
         # Without a public text any more, the one in memory is taken back: it must not stay out there unseen.
         text = item.public_text or ""
-        one(f"{ref}/public", item.withdrawn or not text, f"{kind} {ref} の外向けの文" if not text or item.withdrawn else "",
-            text, [kind, PUBLIC, *item.public_topics], type_, at, until, [ref])
+        one(f"{ref}/public", item.withdrawn or not text, text, [kind, PUBLIC, *item.public_topics], type_, at, until, [ref])
 
-    def one(ref, withdrawn, head, body, topics, type_, at, until, related):
+    def one(ref, withdrawn, body, topics, type_, at, until, related):
         u = {"key": f"{career.person}/{ref}", "ref": ref, "scope": career.person.replace("person/", "career/", 1),
              "source": f"{source}#{ref}", "subject": career.person, "by_topics": True}
         if withdrawn:
             if mem.index.conn.execute("SELECT 1 FROM records WHERE key=?", (f"{NS}:{u['key']}",)).fetchone():
-                out.append({**u, "type": "event", "summary": f"{WITHDRAWN}: {head}", "body": f"{WITHDRAWN}: {head}",
-                            "topics": [topics[0], WITHDRAWN]})
+                # Only the slug: a text taken back because it was wrong must not be found again.
+                text = f"{WITHDRAWN}: {topics[0]} {ref}"
+                out.append({**u, "type": "event", "summary": text, "body": text, "topics": [topics[0], WITHDRAWN]})
             return
-        out.append({**u, "type": type_, "summary": head or body, "body": body, "occurred_at": at, "occurred_until": until,
+        out.append({**u, "type": type_, "summary": body.split("\n\n")[0], "body": body, "occurred_at": at, "occurred_until": until,
                     "topics": topics, "related": list(related), **names(body)})
 
     for p in career.projects:
@@ -230,29 +232,32 @@ def real_names(career: Career) -> dict[str, str]:
 
 
 def _holds(text: str, name: str) -> bool:
-    """Stricter than ledger names: a Latin name also counts inside 'name-printer' (a slug)."""
+    """Stricter than ledger names: 'Foo Bar' is also found in 'foo-bar-printer' (a slug) and 'FooBar'."""
     if any(nz.is_cjk(ch) for ch in name):
         return nz.key(name) in nz.key(text)
-    return bool(re.search(rf"(?<![a-z0-9]){re.escape(nz.fold(name))}(?![a-z0-9])", nz.fold(text)))
+    words = r"[\W_]*".join(re.escape(w) for w in re.findall(r"[a-z0-9]+", nz.fold(name)))
+    return bool(words and re.search(rf"(?<![a-z0-9]){words}(?![a-z0-9])", nz.fold(text)))
 
 
 def check_real_names(career: Career, us: list[dict]) -> None:
     """No real name in anything that is written. The message says where, not the name."""
     aliases = {f"real_aliases[{i}]": n.strip() for i, n in enumerate(career.real_aliases, 1) if n.strip()}
     for where, name in {**real_names(career), **aliases}.items():
-        forms = {name, COMPANY_FORMS.sub("", name).strip()} - {""}
+        forms = {name} | {n for n in [COMPANY_FORMS.sub("", name).strip()] if len(n) > 1}
         for u in us:
             text = "\n".join([u["key"], u["source"], u["summary"], u["body"], *u["topics"]])
             if any(_holds(text, n) for n in forms):
-                raise MemoryError_("real_name", f"{u['ref']} holds the name given as {where}",
+                shown = [x if not any(_holds(x, n) for n in forms) else f"an item of {x.split('/')[0]} (its slug)" for x in (u["ref"], where)]
+                raise MemoryError_("real_name", f"{shown[0]} holds the name given as {shown[1]}",
                                    "use the name meant for others in every text, slug and topic")
 
 
-def gone(career: Career, us: list[dict], mem) -> list[str]:
-    """Items of this person that memory holds as current but the file no longer has."""
+def gone(career: Career, us: list[dict], mem) -> list[dict]:
+    """Items of this person that memory holds as current but the file no longer has, with the topics given to them."""
     prefix = f"{NS}:{career.person}/"
     here = {f"{NS}:{u['key']}" for u in us}
     rows = mem.index.conn.execute(
         "SELECT key, topics FROM records WHERE substr(key, 1, ?) = ? AND id NOT IN (SELECT dst FROM links WHERE kind='supersedes') "
         "ORDER BY key", (len(prefix), prefix))
-    return [r["key"][len(prefix):] for r in rows if r["key"] not in here and WITHDRAWN not in r["topics"].split(" › ")]
+    return [{"ref": r["key"][len(prefix):], "topics": [t for t in r["topics"].split(" › ")[1:] if t != PUBLIC]}
+            for r in rows if r["key"] not in here and WITHDRAWN not in r["topics"].split(" › ")]
