@@ -22,7 +22,15 @@ uv run amem --root ./memory lint
 - 鍵（`key`）のある記録: `YYYY-MM-DD-xxxxxxxxxxxx`。日付は出来事の日（分からなければ `0000-00-00`）、後ろは鍵と本文（空白をまとめたもの。`by_topics` の単位では `topics` も）のハッシュの 12 桁。同じ鍵と本文からは、いつ取り込んでも同じ ID になるので、メモリを作り直してもまとめのページなどからの引用が切れない。
 - ID が同じで鍵が違う（ハッシュの偶然の一致）ときは、書かずに `id_collision` の誤りを返す（取り込みでは黙って飛ばさず、誤りとして数える）。
 - 鍵は、その記録が元のどこから来たかを表す（`owner/repo/pull/12`、メールの Message-ID、ファイルの節）。同じ鍵で本文が変わった記録を足すと、新しい記録が古い記録を置き換える（古い記録は消えない）。`amem add --key ...`。
-- `source`（元へのたどり方）は、ファイルなら `<パス>#L<行>`、それ以外は URI（`https://...`、`mailto:...`、`file:...`）で書く。
+- `source`（元へのたどり方）は、ファイルなら `<パス>#L<行>`、それ以外は URI（`https://...`、`mailto:...`、`file:...`）で書く。取り込んだときの場所なので、元のファイルが直されたり、フォルダが手元からなくなったりすると、たどれなくなる。
+- `pin`（記録の文があった、動かない場所）は、`repo`（`github.com/me/shop` の形）、`commit`、`path`（リポジトリの中のパス）、`line`（HTML など、行が分からないファイルにはない）。`amem import abw` と `amem import docs` が付ける。
+  - 付けるのは、ほかの機器からもたどれるときだけ: リモート `origin` があり、HEAD から届く push 済みのコミットに、今と同じ内容のファイルがある。未コミットの変更があるファイル、push していない内容、git やリモートのない元には付けない（`source` だけで、今までどおり取り込む）。push 済みかは、手元のクローンが知っている範囲（`refs/remotes/origin`）で見て、通信はしない。
+  - サブモジュールの中のファイルには、そのサブモジュールのリポジトリとコミットが付く。
+  - リモートの URL のユーザー名やトークンは残さない。
+  - 鍵と ID には入らない。コミットが進んでも、記録は増えず、付いている `pin` も変わらない。
+  - 読み方: `git clone https://<repo>`、`git show <commit>:<path>`。GitHub なら `https://<repo>/blob/<commit>/<path>#L<line>`（`--full` はこの形で出す）。
+  - 前からある記録（`pin` のなかった版で入れたもの、push の前に入れたもの）には、`--pin-existing` を付けて取り込むと付く。元に今も同じ文があり、上の条件を満たす記録だけで、コミットは取り込んだ当時のものではなく、その文があると今確かめたもの。記録のファイルは書き換えず、`journal/annotations.jsonl` に残す（1 件 1 行）。先に `--dry-run` で件数が分かる。
+  - この項目を知らない前の版は、`pin` のある記録のファイルを誤りとして読み飛ばす。同じメモリを使う機器は、取り込む前にすべて新しくする。
 
 ## 元から取り込む
 
@@ -115,7 +123,7 @@ my-adapter | uv run amem ingest - --source my-mail --cursor 2026-12-17T10:00:00Z
 uv run amem imports --source my-mail   # 前回どこまで入れたか（cursor）
 ```
 
-- 単位の項目: `key`（元の中での一意な名前）か `group`（ファイルの節のように、それ自身の名前がない部分の置き場所）、`body`、`summary`（なければ本文の頭）、`type`、`occurred_at`、`scope`、`source`、`topics`、`entities`、`mentions`、`subject`、`sensitivity`、`related`（ほかの単位の `ref`）など。詳しくは `src/abw_memory/ingest.py` の先頭。
+- 単位の項目: `key`（元の中での一意な名前）か `group`（ファイルの節のように、それ自身の名前がない部分の置き場所）、`body`、`summary`（なければ本文の頭）、`type`、`occurred_at`、`scope`、`source`、`pin`、`topics`、`entities`、`mentions`、`subject`、`sensitivity`、`related`（ほかの単位の `ref`）など。詳しくは `src/abw_memory/ingest.py` の先頭。
 - `--namespace`（または `AMEM_NAMESPACE`）: 誰の元か（例: `acme/abw-main`）。すべての鍵と group の頭に付く。同じ元を別の機械で取り込めば同じ ID、別の持ち主の元は、ファイル名と本文が同じでも別の記録になる。人ごとのメモリを会社のメモリにまとめるときに要る。
 - 何度流してもよい。すでにある単位（同じ鍵と本文）は足さない（`unchanged`）。
 - `key` の単位は、本文が変わると、同じ鍵の古い記録を置き換える。前の本文に戻ると、前の記録がもう一度今の記録になる（`restored`）。古い書き出しを流し直すと、その内容に戻ることに注意する。
@@ -174,7 +182,7 @@ uv run amem imports --source my-mail   # 前回どこまで入れたか（cursor
 
 - `amem recent [--entity <id>] [--scope <範囲>] [--with-narrower] [--since <日付>] [--limit 20]`: 最新の記録から並べる。エンティティについて、範囲（作業）の中、または全体。
 - `amem timeline <エンティティ> [--newest] [--limit N]`: エンティティについての記録を日付順（既定は古い順）。漏れなく集めたいとき（ある API の注意点をすべて、など）は、質問文の検索より `timeline --with-narrower` を使う。検索は並べ替えなので、短い事実を上位に出さないことがある。
-- `search`・`recent`・`timeline` に `--full` を付けると、本文と元（`source`）も出す。`amem show <id> <id> ...` は複数をまとめて出す。
+- `search`・`recent`・`timeline` に `--full` を付けると、本文と元（`source`、あれば `pin`）も出す。`amem show <id> <id> ...` は複数をまとめて出す。
 - 日付のない記録は、保存した時刻の位置に並ぶ（`recent` はその件数を出す）。
 - 同じ日付の記録は、書いた時刻、次に元のファイルの行番号（`source` の `#L<行>`）の順に並ぶ。書いた時刻は既定で保存した時刻。取り込んだ記録には `amem annotate written <記録> <時刻>` で、元の行を書いた時刻（git でその行を足したコミットの時刻など）を付けられる。日付そのものは変わらない。
 
@@ -205,7 +213,7 @@ uv run amem imports --source my-mail   # 前回どこまで入れたか（cursor
 ```
 
 - 道具（読み取りだけ）: `memory_resolve`、`memory_search`、`memory_timeline`、`memory_recent`、`memory_show`（複数）、`memory_explain`。`AMEM_MCP_WRITE=1` のときだけ `memory_add` も出す（abw では、メモリは作業の記録の取り込みで埋めるので、エージェントは書かない）。誤りは `{"error": ..., "message": ..., "hint": ...}` で返る。
-- 一覧の答えは小さく保つ: 1 件は `id`・`type`・`date`・`text`・`subject`・`context`（書いた作業 › 見出し）・`source` などだけ。300 字を超える記録は要約だけで `long: true`（全文は `memory_show`）。`full: true` で全文。
+- 一覧の答えは小さく保つ: 1 件は `id`・`type`・`date`・`text`・`subject`・`context`（書いた作業 › 見出し）・`source` などだけ。300 字を超える記録は要約だけで `long: true`（全文は `memory_show`）。`full: true` で全文と `pin`。
 - `memory_timeline` は既定で 50 件ずつ。`total`（全件数）と `truncated` を返し、切ったときは `next_offset` で続きを取る。`type`・`since`・`until` で絞れる。
 - `memory_search` は `match`（close / weak / none）と `fts_hits`（質問の語をすべて含む記録の数）を返す。
 - 使い方の説明（今の状態は各作業の状態のファイル、経緯はメモリ。名前は先に resolve。漏れなく集めるのは timeline。`close_match: false` なら「記録なし」と答える。新しい記録が古い記録を変えることがあるので日付で判断する）は、サーバーの instructions として渡る（`src/abw_memory/mcp_server.py`）。

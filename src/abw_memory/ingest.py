@@ -21,6 +21,8 @@ again (``restored``; the turn is kept in journal/annotations.jsonl).
 Keys and groups get the namespace in front (see ``ingest``).
 A unit whose key and text are already in memory is left as it is even if its date differs (the date is
 part of the id); ``date_differs`` counts them (correct a date with ``amem annotate date --correct``).
+  pin      {repo, commit, path, line}: where the text stands in a repository for good (see ``models.Pin``).
+           Like source it is no part of the identity: a unit that is in memory already stays as it is.
   type, summary, body, occurred_at, occurred_until, scope, source, topics, entities, mentions,
   subject, sensitivity, origin (default "imported"), trust, author: as for ``Memory.add``.
   summary defaults to the start of the body.
@@ -39,7 +41,7 @@ from typing import Iterable
 from .ops import Memory, keyed_id
 from .store import MemoryError_
 
-FIELDS = ("type", "summary", "body", "occurred_at", "occurred_until", "scope", "source", "topics", "entities",
+FIELDS = ("type", "summary", "body", "occurred_at", "occurred_until", "scope", "source", "pin", "topics", "entities",
           "mentions", "subject", "sensitivity", "origin", "trust", "author", "applies_to", "standing", "valid_until")
 PAIR_MIN = 0.6
 
@@ -75,7 +77,8 @@ def _restore(mem: Memory, rid: str, key: str, newer: list[str]) -> None:
 
 
 def ingest(mem: Memory, units: Iterable[dict], *, source: str, author: str | None = None,
-           cursor: str | None = None, dry_run: bool = False, namespace: str | None = None) -> dict:
+           cursor: str | None = None, dry_run: bool = False, namespace: str | None = None,
+           pin_existing: bool = False) -> dict:
     """Add the units that are not in memory yet. Returns counts and, per unit, what happened.
 
     ``namespace`` (default: the AMEM_NAMESPACE environment variable) names whose originals these are,
@@ -84,7 +87,10 @@ def ingest(mem: Memory, units: Iterable[dict], *, source: str, author: str | Non
     same source imported on another machine gives the same ids.
 
     ``source`` names the adapter run in journal/imports.jsonl (with ``cursor``, where it got to, so the
-    adapter can continue from there next time: ``last_import``)."""
+    adapter can continue from there next time: ``last_import``).
+
+    ``pin_existing`` gives the pin of a unit to its record when that is in memory without one. The record file
+    stays as it is: the pin goes to journal/annotations.jsonl."""
     units = list(units)
     namespace = namespace if namespace is not None else os.environ.get("AMEM_NAMESPACE") or None
     ns = f"{namespace}:" if namespace else ""
@@ -149,19 +155,22 @@ def ingest(mem: Memory, units: Iterable[dict], *, source: str, author: str | Non
 
     ref_id = {p["ref"]: p["id"] for p in plan}
     counts = {"units": len(plan), "added": 0, "unchanged": 0, "duplicate": 0, "superseded": 0, "error": 0,
-              "date_differs": 0, "restored": 0}
+              "date_differs": 0, "restored": 0, "pinned": 0}
+    pins: dict[str, dict] = {}
     times = Counter(p["key"] for p in plan)
     results = []
     for p in plan:
         u = p["unit"]
         if exists(p["id"]):
-            row = conn.execute("SELECT key FROM records WHERE id=?", (p["id"],)).fetchone()
+            row = conn.execute("SELECT key, pin FROM records WHERE id=?", (p["id"],)).fetchone()
             if not row or row["key"] != p["key"]:  # a hash collision: never drop the unit silently
                 counts["error"] += 1
                 results.append({"ref": p["ref"], "id": p["id"], "status": "error", "code": "id_collision",
                                 "message": f"'{p['id']}' is already used by a record with another key",
                                 "existing": p["id"]})
                 continue
+            if pin_existing and u.get("pin") and not row["pin"]:
+                pins.setdefault(p["id"], u["pin"])
             newer = _current(mem, p["key"]) if u.get("key") and times[p["key"]] == 1 else []
             if newer and p["id"] not in newer:
                 counts["restored"] += 1
@@ -200,6 +209,9 @@ def ingest(mem: Memory, units: Iterable[dict], *, source: str, author: str | Non
         rec = mem.store.load_record(mem.store.record_path(res["id"]))[0]
         counts["superseded"] += len(rec.supersedes)
         results.append({"ref": p["ref"], "id": res["id"], "status": "added", "supersedes": rec.supersedes})
+    counts["pinned"] = len(pins)
+    if pins and not dry_run:
+        mem.pin_records(pins)
     if not dry_run:
         mem.store.journal("imports", {"source": source, "cursor": cursor, "counts": counts})
     return {"source": source, "counts": counts, "results": results}

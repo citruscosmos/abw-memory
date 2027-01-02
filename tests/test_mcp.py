@@ -48,4 +48,9 @@ def test_mcp_reads_and_is_read_only(root):
     assert call("memory_timeline", entity="person/sato", type="decision")["total"] == 1
     shown = call("memory_show", ids=[long_id, "nosuch"])["results"]
     assert shown[0]["record"]["body"].strip() == "あ" * 400 and shown[1]["error"]
+    pin = {"repo": "github.com/acme/env", "commit": "a" * 40, "path": "log.md", "line": 3}
+    pinned = m.add(type="fact", summary="元の場所が分かる記録", scope="abw/pinned", source="w/log.md#L3", pin=pin)["id"]
+    assert call("memory_show", ids=[pinned])["results"][0]["record"]["pin"] == pin
+    assert call("memory_recent", scope="abw/pinned", full=True)["results"][0]["pin"] == pin
+    assert "pin" not in call("memory_recent", scope="abw/pinned")["results"][0]  # lists stay small
     assert call("memory_explain", record="nosuch")["error"] == "unknown_record"  # errors come back as data

@@ -8,6 +8,8 @@ import pytest
 from typer.testing import CliRunner
 
 from abw_memory.adapters import abw, config, docs, github
+from abw_memory.adapters.chunks import Lines
+from abw_memory.adapters.pin import repo_name
 from abw_memory.cli import app
 from abw_memory.ingest import ingest
 from abw_memory.ops import Memory
@@ -114,6 +116,152 @@ def test_docs_dates_and_what_the_canonical_holds(tmp_path, mem):
     assert got["日付はファイル名から決まる"]["occurred_at"] == "2026-02-03"
     assert got["ここにしかない内容"]["subject"] == "project/shop"
     assert got["ここにしかない内容"]["source"] == "https://github.com/acme/shop/blob/main/docs/b.md#L9"
+
+
+# -- pins ---------------------------------------------------------------------
+def sh(path, *args):
+    who = ["-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false"]
+    return subprocess.run(["git", "-C", str(path), *who, *args], check=True, capture_output=True, text=True).stdout
+
+
+def commit(path, push=True):
+    sh(path, "add", "-A")
+    sh(path, "commit", "-q", "-m", "x")
+    if push:  # as a push leaves it, without a network
+        sh(path, "update-ref", "refs/remotes/origin/main", "HEAD")
+    return sh(path, "rev-parse", "HEAD").strip()
+
+
+def pushed(path, url="https://taro:s3cr3t@github.com/acme/shop-site.git"):
+    sh(path, "init", "-q", "-b", "main")
+    sh(path, "remote", "add", "origin", url)
+    return commit(path)
+
+
+def stands_at(path, pin):
+    return sh(path, "show", f"{pin['commit']}:{pin['path']}").split("\n")[pin["line"] - 1].strip()
+
+
+def test_a_pin_leads_to_the_text_after_the_file_has_changed(env, mem):
+    w = env / "workspaces/2026-01-10_shop-site"
+    first = pushed(w)
+    run = lambda **kw: ingest(mem, list(abw.units(env, mem, works=["shop-*"])), source="abw", namespace="acme/env", **kw)["counts"]  # noqa: E731
+    assert run()["added"] > 3
+    recs = {p: mem.store.load_record(p) for p in mem.store.record_files()}
+    files = {p: p.read_text(encoding="utf-8") for p in recs}
+    assert not any("s3cr3t" in t or "taro" in t for t in files.values())
+    rec, body = next(x for x in recs.values() if "devvm で動かす" in x[1])
+    assert rec.pin.model_dump() == {"repo": "github.com/acme/shop-site", "commit": first, "path": ".ai/decisions.md", "line": 6}
+    assert rec.source == "workspaces/2026-01-10_shop-site/.ai/decisions.md#L6"
+    page = next(r for r, _ in recs.values() if r.source.endswith(".html"))
+    assert page.pin.path == "output/2026-01-20_report_v1.html" and page.pin.line is None
+    assert next(r for r, _ in recs.values() if r.scope == "abw/env").pin is None  # the environment has no git here
+
+    d = w / ".ai/decisions.md"
+    d.write_text("# 前書き\n\n- 2026-01-02 上に足した決定\n\n" + d.read_text(encoding="utf-8"), encoding="utf-8")
+    assert commit(w) != first
+    again = run(pin_existing=True)
+    assert (again["added"], again["superseded"], again["pinned"]) == (1, 0, 0)
+    assert all(p.read_text(encoding="utf-8") == t for p, t in files.items())
+    for r, b in recs.values():
+        if r.pin and r.pin.line:
+            assert stands_at(w, r.pin.model_dump()) == b.split("\n")[0].strip()
+    shown = mem.show(rec.id)["record"]
+    assert shown["pin"]["commit"] == first and mem.search("devvm", full=True)["results"][0]["pin"] == shown["pin"]
+    out = CliRunner().invoke(app, ["--root", str(mem.store.root), "search", "devvm", "--full"]).stdout
+    assert f"https://github.com/acme/shop-site/blob/{first}/.ai/decisions.md#L6" in out
+
+
+def test_no_pin_for_what_cannot_be_followed(env, mem):
+    w = env / "workspaces/2026-01-10_shop-site"
+    pins = lambda: {u["source"].split("shop-site/")[-1].split("#")[0]: u["pin"] for u in abw.units(env, mem, works=["shop-*"])}  # noqa: E731
+    assert set(pins().values()) == {None}  # no git
+    first = pushed(w)
+    put(w / "AGENTS.md", "# この作業について\n\n- まだコミットしていない\n")
+    put(w / "input/new.md", "# 追跡していない\n\nまだ足していないファイル\n")
+    got = pins()
+    assert got["AGENTS.md"] is None and got["input/new.md"] is None and got[".ai/decisions.md"]["commit"] == first
+    sh(w, "add", "AGENTS.md")
+    assert pins()["AGENTS.md"] is None  # staged only
+    commit(w, push=False)
+    got = pins()
+    assert got["AGENTS.md"] is None and got["input/new.md"] is None
+    assert got[".ai/decisions.md"]["commit"] == first  # the same in the pushed commit
+    sh(w, "update-ref", "refs/remotes/origin/work", "HEAD")
+    assert pins()["AGENTS.md"]["commit"] == sh(w, "rev-parse", "HEAD").strip()  # another branch of origin holds it
+    sh(w, "remote", "set-url", "origin", str(env / "bare.git"))
+    assert set(pins().values()) == {None}  # a path on this machine
+
+
+def test_a_work_inside_a_larger_repository_and_one_it_ignores(env, mem):
+    put(env / ".gitignore", "workspaces/2026-02-01_family-trip/\n")
+    put(env / "workspaces/2026-02-01_family-trip/AGENTS.md", "# 旅行\n\n- 目的: 家族で出かける\n")
+    pushed(env, "git@github.com:acme/env.git")
+    us = list(abw.units(env, mem, works=["*"]))
+    got = {u["source"].split("#")[0]: u["pin"] for u in us}
+    assert got["workspaces/2026-02-01_family-trip/AGENTS.md"] is None
+    for f in ("workspaces/2026-01-10_shop-site/AGENTS.md", "knowledge/hosting.md"):
+        assert (got[f]["repo"], got[f]["path"]) == ("github.com/acme/env", f)
+
+
+def test_a_file_in_a_submodule_is_pinned_in_its_own_repository(env, mem):
+    w = env / "workspaces/2026-01-10_shop-site"
+    put(w / "output/app/README.md", "# アプリ\n\n店の予約を受けるアプリ\n")
+    inner = pushed(w / "output/app", "git@github.com:acme/app.git")
+    outer = pushed(w)  # git add takes a repository inside as a submodule
+    got = {u["source"].split("shop-site/")[-1].split("#")[0]: u["pin"] for u in abw.units(env, mem, works=["shop-*"])}
+    assert got["output/app/README.md"] == {"repo": "github.com/acme/app", "commit": inner, "path": "README.md", "line": 3}
+    assert got["AGENTS.md"]["commit"] == outer
+
+
+def test_records_from_before_get_a_pin_only_when_asked(env, mem):
+    w = env / "workspaces/2026-01-10_shop-site"
+    run = lambda **kw: ingest(mem, list(abw.units(env, mem, works=["shop-*"])), source="abw", namespace="acme/env", **kw)["counts"]  # noqa: E731
+    run()
+    files = {p: p.read_text(encoding="utf-8") for p in mem.store.record_files()}
+    d = w / ".ai/decisions.md"
+    d.write_text(d.read_text(encoding="utf-8").replace("画像は小さくすると速い", "画像は小さくするととても速い"), encoding="utf-8")
+    first = pushed(w)
+    assert run()["pinned"] == 0
+    would = run(pin_existing=True, dry_run=True)["pinned"]
+    assert would > 3 and not any("pin" in j for j in mem.store.read_journal("annotations"))
+    assert run(pin_existing=True)["pinned"] == would and run(pin_existing=True)["pinned"] == 0
+    assert all(p.read_text(encoding="utf-8") == t for p, t in files.items())
+    rows = {r["body"].strip(): r for r in mem.search("画像 devvm", any_term=True, method="fts", include_superseded=True, limit=50, full=True)["results"]}
+    assert "pin" not in rows["- 気づき: 画像は小さくすると速い"]  # its text is no longer there
+    pin = next(r for b, r in rows.items() if "devvm で動かす" in b)["pin"]
+    assert pin["commit"] == first and stands_at(w, pin).endswith("devvm で動かす")
+    mem.index.rebuild()
+    assert mem.show(next(r["id"] for b, r in rows.items() if "devvm で動かす" in b))["record"]["pin"] == pin
+
+
+def test_docs_are_pinned_too(tmp_path, mem):
+    put(tmp_path / "c/docs/b.md", "---\ndate: 2026-03-01\n---\n# 文書\n\nここにある大事な内容\n")
+    first = pushed(tmp_path / "c", "git@github.com:acme/shop.git")
+    u = next(docs.units("acme/shop", tmp_path / "c", mem, paths=[r"docs/.*\.md"]))
+    assert u["pin"] == {"repo": "github.com/acme/shop", "commit": first, "path": "docs/b.md", "line": 6}
+    assert u["source"] == "https://github.com/acme/shop/blob/main/docs/b.md#L6"
+    res = ingest(mem, [u], source="d", namespace="github.com")
+    assert res["counts"]["added"] == 1
+    put(tmp_path / "c/docs/b.md", "---\ndate: 2026-03-01\n---\n# 文書\n\n前に足した\n\nここにある大事な内容\n")
+    assert next(docs.units("acme/shop", tmp_path / "c", mem, paths=[r"docs/.*\.md"]))["pin"] is None
+
+
+@pytest.mark.parametrize("url,name", [
+    ("https://github.com/acme/shop.git", "github.com/acme/shop"),
+    ("https://taro:p@ss@github.com/acme/shop", "github.com/acme/shop"),
+    ("https://t0ken@GitHub.com/acme/shop/", "github.com/acme/shop"),
+    ("git@github.com:acme/shop.git", "github.com/acme/shop"),
+    ("ssh://git@git.example.com:2222/team/sub/shop.git", "git.example.com/team/sub/shop"),
+    ("https://github.com/acme/shop?token=x", None), ("https://to/ken@github.com/acme/shop", None),
+    ("/srv/git/shop.git", None), ("file:///srv/git/shop.git", None), ("../shop", None), ("origin", None), ("", None)])
+def test_the_name_of_a_repository_never_holds_a_secret(url, name):
+    assert repo_name(url) == name
+
+
+def test_a_text_that_stands_twice_gets_its_own_line():
+    at = Lines("<!-- メモ\n- 理由: 速い -->\n- 決定 A\n  - 理由: 速い\n- 理由: 速い\n\n- 決定 B <!-- x -->\n- 理由: 速い\n")
+    assert [at.of(b) for b in ("- 決定 A\n  - 理由: 速い", "- 理由: 速い", "- 決定 B", "- 理由: 速い", "ない文")] == [3, 5, 7, 8, None]
 
 
 # -- github ------------------------------------------------------------------

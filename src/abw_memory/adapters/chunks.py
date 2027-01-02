@@ -54,6 +54,26 @@ def read_text(path: Path) -> str:
     return re.sub(r"<!--.*?-->", "", raw, flags=re.S)
 
 
+class Lines:
+    """Line numbers of the chunks of a Markdown file. Ask in the order of the file: a text that stands in it
+    more than once is looked for after the chunk before."""
+
+    def __init__(self, raw: str):
+        blank = lambda m: "\n" * m.group().count("\n")  # noqa: E731  (what read_text leaves out, lines kept)
+        raw = re.sub(r"<!--.*?-->", blank, re.sub(r"\A---\n.*?\n---\n", blank, raw, flags=re.S), flags=re.S)
+        self.lines = [(n, ln.strip()) for n, ln in enumerate(raw.split("\n"), 1) if ln.strip()]
+        self.at = 0
+
+    def of(self, body: str) -> int | None:
+        want = [ln.strip() for ln in body.split("\n") if ln.strip()]
+        for k in (len(want), 1):  # the whole chunk; else its first line
+            for i in (*range(self.at, len(self.lines)), *range(self.at)):
+                if self.lines[i][1] == want[0] and [s for _, s in self.lines[i:i + k]] == want[:k]:
+                    self.at = i + k
+                    return self.lines[i][0]
+        return None
+
+
 def title_of(path: Path, text: str) -> str:
     m = re.search(r"^#\s+(.+)$", text, re.M)
     if m and path.name not in ("decisions.md", "AGENTS.md"):

@@ -19,8 +19,9 @@ from fnmatch import fnmatchcase
 from pathlib import Path
 
 from ..store import MemoryError_
-from .chunks import MIN_CHARS, Names, blocks, flat, pack, read_text, sections, title_of
+from .chunks import MIN_CHARS, Lines, Names, blocks, flat, pack, read_text, sections, title_of
 from .dates import DATE, choose
+from .pin import Pins
 
 SKIP_DIRS = {"tmp", "repos", "sessions", "node_modules", ".git", "ui-snapshots", "__pycache__"}
 TEXT_EXT = {".md", ".html", ".htm", ".txt"}
@@ -103,6 +104,7 @@ def status_date(path: Path, text: str) -> str | None:
 def units(abw: Path, mem, *, works: list[str], skip: list[str] = (), limit: int = 600, status: bool = False,
           only_status: bool = False, folder: str | None = None):
     names = Names(mem)
+    pins: dict[Path, Pins] = {}
     for path, scope, kind in files_of(abw, works, list(skip), status, only_status, folder):
         if not path.is_file() or path.is_symlink():  # a link may lead outside the work
             continue
@@ -111,10 +113,12 @@ def units(abw: Path, mem, *, works: list[str], skip: list[str] = (), limit: int 
         title = title_of(path, text)
         named = _DATE.search(path.name)
         file_date = status_date(path, text) if kind == "status" else named.group(1) if named else None
-        line_no: dict[str, int] = {}
-        if path.suffix == ".md":  # the lines of HTML do not match the text made from it
-            for i, ln in enumerate(path.read_text(encoding="utf-8", errors="replace").split("\n"), 1):
-                line_no.setdefault(ln.strip(), i)
+        # the lines of HTML do not match the text made from it
+        lines_of = Lines(path.read_text(encoding="utf-8", errors="replace")) if path.suffix == ".md" else None
+        parts = path.relative_to(abw).parts
+        top = abw.joinpath(*parts[:2]) if parts[0] == "workspaces" else abw  # a work is a repository of its own
+        if top not in pins:
+            pins[top] = Pins(top)
         prev, n = None, 0
         for heads, lines in sections(text):
             bs = blocks(lines)
@@ -123,7 +127,7 @@ def units(abw: Path, mem, *, works: list[str], skip: list[str] = (), limit: int 
                 if len(one) < MIN_CHARS:
                     continue
                 topics = [title] + [h for h in heads if h != title]
-                ln = line_no.get(body.split("\n")[0].strip())
+                ln = lines_of.of(body) if lines_of else None
                 source = f"{src}#L{ln}" if ln else src
                 if kind in ("decision", "event"):
                     date = choose(body, source)
@@ -138,6 +142,7 @@ def units(abw: Path, mem, *, works: list[str], skip: list[str] = (), limit: int 
                 ref = f"{src}:{n}"
                 n += 1
                 yield {"group": f"abw:{src}#{' › '.join(heads)}", "ref": ref, "body": body, "summary": head + one,
-                       "type": type_, "occurred_at": date, "scope": scope, "source": source, "topics": topics,
+                       "type": type_, "occurred_at": date, "scope": scope, "source": source,
+                       "pin": pins[top].of(path.relative_to(top).as_posix(), ln), "topics": topics,
                        **names(one), "related": [prev] if prev else []}
                 prev = ref
