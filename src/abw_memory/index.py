@@ -17,7 +17,7 @@ from . import normalize as nz
 from .models import Entity, Record
 from .store import Store, describe_validation
 
-SCHEMA_VERSION = "6"
+SCHEMA_VERSION = "7"
 
 _SCHEMA = """
 CREATE TABLE meta(k TEXT PRIMARY KEY, v TEXT);
@@ -25,7 +25,7 @@ CREATE TABLE files(path TEXT PRIMARY KEY, kind TEXT, id TEXT, mtime_ns INTEGER, 
 CREATE TABLE records(
   id TEXT PRIMARY KEY, path TEXT, type TEXT, summary TEXT, occurred_at TEXT, recorded_at TEXT,
   sort_at TEXT, subject TEXT, scope TEXT, origin TEXT, trust TEXT, standing TEXT, valid_until TEXT,
-  sensitivity TEXT, source TEXT, author TEXT, content_hash TEXT, body TEXT, seq TEXT, topics TEXT, key TEXT);
+  sensitivity TEXT, source TEXT, author TEXT, content_hash TEXT, body TEXT, seq TEXT, topics TEXT, key TEXT, pin TEXT);
 CREATE INDEX records_hash ON records(content_hash);
 CREATE INDEX records_key ON records(key);
 CREATE TABLE record_entities(record_id TEXT, entity_id TEXT, role TEXT);
@@ -323,15 +323,17 @@ class Index:
             d, correct = ann["date"][r.id]
             if correct or not r.occurred_at:  # a date found later fills a gap; replacing a written one must say so
                 r = r.model_copy(update={"occurred_at": d})
+        pin = r.pin.model_dump(exclude_none=True) if r.pin else ann["pin"].get(r.id)
         # Order inside one date: when the text was written (for imported records, the commit that added the
         # line), then the line number in the source file.
         m = re.search(r"#L(\d+)$", r.source or "")
         seq = f"{ann['written'].get(r.id) or r.recorded_at}#{int(m.group(1)) if m else 0:07d}"
         conn.execute(
-            "INSERT INTO records VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            "INSERT INTO records VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
             (r.id, rel, r.type, r.summary, r.occurred_at, r.recorded_at, r.occurred_at or r.recorded_at,
              r.subject, r.scope, r.origin, r.trust, r.standing, r.valid_until, r.sensitivity, r.source,
-             r.author, written_hash, body, seq, " › ".join(r.topics), r.key))
+             r.author, written_hash, body, seq, " › ".join(r.topics), r.key,
+             json.dumps(pin, ensure_ascii=False) if pin else None))
         # Later decisions live in journal/links.jsonl, so the record file itself
         # is never rewritten and every decision can be traced and undone.
         detached, attached = self.entity_overlay()
@@ -398,6 +400,7 @@ class Index:
             rel: dict[tuple[str, str], bool] = {}
             date: dict[str, str] = {}
             written: dict[str, str] = {}
+            pin: dict[str, dict] = {}
             scope_subject: dict[str, dict] = {}
             for j in self.store.read_journal("annotations"):
                 if j.get("op") == "scope_subject":
@@ -406,6 +409,8 @@ class Index:
                     scope_subject.pop(j["scope"], None)
                 elif j.get("op") == "written":
                     written[j["record"]] = j["at"]
+                elif j.get("op") == "pin":
+                    pin[j["record"]] = j["pin"]
                 elif j.get("op") == "date":
                     date[j["record"]] = (j["date"], bool(j.get("correct")))
                 elif j.get("op") == "date_undo":
@@ -434,7 +439,7 @@ class Index:
             unrelated: dict[str, set[str]] = {}
             for (src, dst), on in rel.items():
                 (related if on else unrelated).setdefault(src, set()).add(dst)
-            self._ann = {"related": related, "not_related": unrelated, "subject": subject, "supersedes": add, "not_supersedes": drop, "same_as": pairs, "date": date, "written": written,
+            self._ann = {"related": related, "not_related": unrelated, "subject": subject, "supersedes": add, "not_supersedes": drop, "same_as": pairs, "date": date, "written": written, "pin": pin,
                          "scope_subject": scope_subject}
         return self._ann
 

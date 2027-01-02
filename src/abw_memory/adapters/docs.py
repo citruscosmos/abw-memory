@@ -19,7 +19,8 @@ from collections import Counter
 from pathlib import Path
 
 from ..store import MemoryError_
-from .chunks import MIN_CHARS, Names, blocks, flat, pack, read_text, sections, title_of
+from .chunks import MIN_CHARS, Lines, Names, blocks, flat, pack, read_text, sections, title_of
+from .pin import Pins
 
 NS = "github.com"
 META = ("id", "status", "date", "created", "closed", "closed_by", "decided_by", "supersedes", "superseded_by", "source")
@@ -91,6 +92,7 @@ def units(name: str, repo: Path, mem, *, paths: list[str], canonical: Canonical 
     res = mem.resolve(name, identifier=f"github-repo:{name}")
     subject = res["resolved"] if res.get("tier") == "A" else None
     branch = git(repo, "rev-parse", "--abbrev-ref", "HEAD").strip()
+    pins = Pins(repo)
     for f in files_of(repo, paths):
         path = repo / f
         raw = path.read_text(encoding="utf-8")
@@ -113,9 +115,7 @@ def units(name: str, repo: Path, mem, *, paths: list[str], canonical: Canonical 
         meta_date = next((ISO.search(meta[k]).group(1) for k in ("date", "created") if ISO.search(meta.get(k, ""))), None)
         file_date = date_in_name(path.name) or meta_date
         head_line = "、".join(f"{k}: {meta[k]}" for k in META if k in meta)
-        line_no: dict[str, int] = {}
-        for i, ln in enumerate(raw.split("\n"), 1):
-            line_no.setdefault(ln.strip(), i)
+        lines_of = Lines(raw)
         decision = path.name == "decisions.md" or "/decisions/" in f"/{f}" or "/adr/" in f"/{f}"
         kind = "decision" if decision else "event" if "/.ai/log/" in f"/{f}" else "reference"
         prev, n = None, 0
@@ -131,7 +131,7 @@ def units(name: str, repo: Path, mem, *, paths: list[str], canonical: Canonical 
                 if canonical and canonical.has(body):
                     stats["chunks_in_canonical"] += 1
                     continue
-                ln = line_no.get(body.split("\n")[0].strip())
+                ln = lines_of.of(body)
                 if head_line and n == 0:
                     body = f"（{head_line}）\n{body}"
                 topics = [title] + [h for h in heads if h != title]
@@ -143,5 +143,5 @@ def units(name: str, repo: Path, mem, *, paths: list[str], canonical: Canonical 
                        "summary": f"{' › '.join(topics)}: {one}", "type": kind, "occurred_at": date,
                        "scope": f"github/{name}",
                        "source": f"https://github.com/{name}/blob/{branch}/{f}" + (f"#L{ln}" if ln else ""),
-                       "topics": topics, "subject": subject, **names(one), "related": [prev] if prev else []}
+                       "pin": pins.of(f, ln), "topics": topics, "subject": subject, **names(one), "related": [prev] if prev else []}
                 prev = ref

@@ -19,7 +19,7 @@ from .index import Index, content_hash
 WEAK_SCORE = float(os.environ.get("AMEM_WEAK_SCORE", "-4.0"))
 RERANK_TOP = int(os.environ.get("AMEM_RERANK_TOP", "20"))  # how many of the fused results the reranker reorders
 
-from .models import ENTITY_ID_RE, ENTITY_TYPES, SENSITIVITY_ORDER, Distinct, Entity, Mention, Record, ScopedName
+from .models import ENTITY_ID_RE, ENTITY_TYPES, SENSITIVITY_ORDER, Distinct, Entity, Mention, Pin, Record, ScopedName
 from .store import MemoryError_, Store, describe_validation, now_iso
 
 STRONG = ("id", "name", "alias", "former")
@@ -257,7 +257,7 @@ class Memory:
             source: str | None = None, author: str | None = None, applies_to: str | None = None,
             standing: str | None = None, valid_until: str | None = None, topics: list[str] | None = None,
             sensitivity: str = "none", external_context: bool = False, key: str | None = None,
-            by_topics: bool = False, check_similar: bool = True, sync: bool = True) -> dict:
+            pin: dict | None = None, by_topics: bool = False, check_similar: bool = True, sync: bool = True) -> dict:
         """Write one record. With ``key`` (where the record came from inside its source), the id is
         computed from the key and the text, so importing the same thing again gives the same id; a
         newer text under the same key supersedes the older record. With ``by_topics``, so does the same text
@@ -302,7 +302,7 @@ class Memory:
                     id="0000-00-00-0000", type=type, summary=summary.strip(), occurred_at=occurred_at,
                     occurred_until=occurred_until, recorded_at=recorded, subject=subject_id, entities=entity_ids,
                     mentions=ms, supersedes=supersedes or [], related=related or [], scope=scope, origin=origin,
-                    trust=trust or "unverified", source=source,
+                    trust=trust or "unverified", source=source, pin=pin,
                     author=author or os.environ.get("AMEM_AUTHOR") or f"unknown@{socket.gethostname()}",
                     applies_to=applies_to, standing=standing, valid_until=valid_until, topics=topics or [],
                     sensitivity=sensitivity)
@@ -1078,6 +1078,13 @@ class Memory:
             self.index.reindex_record(rid)
             return {"record": rid, "written_at": at}
 
+    def pin_records(self, pins: dict[str, dict], *, by: str = "amem import") -> None:
+        """Tell after writing where the texts of records stand in a repository (record id -> models.Pin)."""
+        pins = {rid: Pin.model_validate(p).model_dump(exclude_none=True) for rid, p in pins.items()}
+        with self.store.lock():
+            self.store.journal_all("annotations", [{"op": "pin", "record": rid, "pin": p, "by": by} for rid, p in pins.items()])
+            self.index.sync()
+
     def annotate_related(self, src: str, dst: str, *, undo: bool = False, reason: str = "",
                          by: str = "user") -> dict:
         """Record after writing that ``src`` refers to ``dst`` (a log line naming a pull request, for
@@ -1252,6 +1259,8 @@ class Memory:
         if full:  # the whole text and where it came from, so a reader needs no second call per record
             d["body"] = r["body"]
             d["source"] = r["source"]
+            if r["pin"]:
+                d["pin"] = json.loads(r["pin"])
         by = self.index.superseded_by(r["id"])
         if by:
             d["superseded_by"] = by
@@ -1463,6 +1472,8 @@ class Memory:
             rec, body = self.store.load_record(self.store.root / r["path"])
             d = {k: v for k, v in rec.model_dump().items() if v is not None}
             d["body"] = body
+            if r["pin"]:  # written in the record, or found later
+                d["pin"] = json.loads(r["pin"])
             d["superseded_by"] = self.index.superseded_by(ident)
             d["related"] = self.index.linked(ident, "related")
             d["referred_by"] = self.index.linked(ident, "related", incoming=True)

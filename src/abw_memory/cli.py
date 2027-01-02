@@ -6,6 +6,7 @@ import json
 import sys
 from pathlib import Path
 from typing import Annotated, Optional
+from urllib.parse import quote
 
 import typer
 
@@ -73,6 +74,14 @@ def _cand(c: dict) -> str:
 FULL_HELP = "Print each record's whole text and source (no need to show them one by one)."
 
 
+def _pin(p: dict) -> str:
+    """A link for GitHub; else repository@commit:path."""
+    line = f"#L{p['line']}" if p.get("line") else ""
+    if p["repo"].startswith("github.com/"):
+        return f"https://{p['repo']}/blob/{p['commit']}/{quote(p['path'])}{line}"
+    return f"{p['repo']}@{p['commit']}:{p['path']}{line}"
+
+
 def _rows(results: list[dict]) -> str:
     lines = []
     for r in results:
@@ -85,7 +94,8 @@ def _rows(results: list[dict]) -> str:
         lines.append(f"{r['id']}  {when}  {r['type']:<10} {r['summary']}{flags}")
         if "body" in r:  # --full
             lines += ["    " + ln for ln in (r["body"] or "").rstrip().split("\n")]
-            lines.append(f"    (source: {r.get('source') or '-'}; scope: {r.get('scope')})")
+            pin = f"; pin: {_pin(r['pin'])}" if r.get("pin") else ""
+            lines.append(f"    (source: {r.get('source') or '-'}{pin}; scope: {r.get('scope')})")
     return "\n".join(lines) or "(no records)"
 
 
@@ -186,7 +196,7 @@ def ingest(
 
 
 def _import(units, *, source: str, author: str, namespace: str, cursor: str | None, dry_run: bool, emit: Path | None,
-            detail: bool = False) -> dict:
+            detail: bool = False, pin_existing: bool = False) -> dict:
     """Units to records (or, with --emit, to a file)."""
     from .ingest import ingest as run_ingest
     units = list(units)
@@ -194,7 +204,8 @@ def _import(units, *, source: str, author: str, namespace: str, cursor: str | No
         with emit.open("a", encoding="utf-8") as f:
             f.writelines(json.dumps(u, ensure_ascii=False) + "\n" for u in units)
         return {"source": source, "units": len(units), "written_to": str(emit)}
-    res = run_ingest(_open[-1], units, source=source, author=author, cursor=cursor, dry_run=dry_run, namespace=namespace)
+    res = run_ingest(_open[-1], units, source=source, author=author, cursor=cursor, dry_run=dry_run, namespace=namespace,
+                     pin_existing=pin_existing)
     out = {"source": source, "counts": res["counts"], "errors": [r for r in res["results"] if r["status"] == "error"]}
     if detail:
         out["changes"] = [{k: r.get(k) for k in ("ref", "id", "status", "supersedes")} for r in res["results"]
@@ -210,7 +221,8 @@ def _import_text(res: dict) -> str:
     c = res["counts"]
     return (f"{res['source']}: {c['units']} units, added {c['added']} (superseding {c['superseded']}), "
             f"unchanged {c['unchanged']}, duplicate {c['duplicate']}, error {c['error']}"
-            + (f", restored {c['restored']}" if c.get("restored") else "") + _career_text(res)
+            + (f", restored {c['restored']}" if c.get("restored") else "")
+            + (f", pinned {c['pinned']} that were in memory" if c.get("pinned") else "") + _career_text(res)
             + "".join(f"\n  error {r['ref']}: [{r['code']}] {r['message']}" for r in res["errors"][:10])
             + ("".join(f"\n  {label}: {res[k]}" for k, label in (("linked", "tied to entities by name"), ("prs", "tied to pull requests")) if res.get(k))))
 
@@ -235,6 +247,7 @@ def _done(results: list[dict]) -> None:
 
 
 DRY = typer.Option(help="Only say what would be added.")
+PIN = typer.Option(help="Also tell records that are in memory without one where their text stands in a pushed commit (goes to journal/annotations.jsonl).")
 EMIT = typer.Option(help="Append the units to this file instead of adding them.")
 
 
@@ -247,6 +260,7 @@ def import_abw(
     status: Annotated[bool, typer.Option(help="Also .ai/status.md, for works about to be taken off this machine.")] = False,
     only_status: Annotated[bool, typer.Option(help="Only .ai/status.md.")] = False,
     limit: Annotated[int, typer.Option(help="Longest record, in characters.")] = 600,
+    pin_existing: Annotated[bool, PIN] = False,
     dry_run: Annotated[bool, DRY] = False,
     emit: Annotated[Optional[Path], EMIT] = None,
 ):
@@ -268,7 +282,7 @@ def import_abw(
             raise MemoryError_("no_namespace", f"{root} has no git origin to tell whose works these are", "give --namespace owner/repository")
         units = abw.units(root, m, works=works, skip=conf.get("skip", []), limit=limit, status=status, only_status=only_status, folder=folder)
         res = _import(units, source="abw-status" if only_status else "abw", author="amem import abw", namespace=ns,
-                      cursor=None, dry_run=dry_run, emit=emit)
+                      cursor=None, dry_run=dry_run, emit=emit, pin_existing=pin_existing)
         if not dry_run and not emit and res["counts"]["added"]:
             res["linked"] = _link_names(m)
         return [res]
@@ -311,6 +325,7 @@ def import_docs(
     clone: Annotated[Path, typer.Argument(help="Local clone of it.")],
     canonical: Annotated[Optional[Path], typer.Option(help="Local clone of the canonical repository named in sources.toml.")] = None,
     limit: Annotated[int, typer.Option(help="Longest record, in characters.")] = 600,
+    pin_existing: Annotated[bool, PIN] = False,
     dry_run: Annotated[bool, DRY] = False,
     emit: Annotated[Optional[Path], EMIT] = None,
 ):
@@ -328,7 +343,7 @@ def import_docs(
         canon = docs.Canonical(canonical, conf.get("moved_paths")) if canonical else None
         units = docs.units(repo, clone, m, paths=conf["paths"], canonical=canon, limit=limit)
         return [_import(units, source=f"docs:{repo}", author="amem import docs", namespace=docs.NS,
-                        cursor=docs.git(clone, "rev-parse", "HEAD").strip(), dry_run=dry_run, emit=emit)]
+                        cursor=docs.git(clone, "rev-parse", "HEAD").strip(), dry_run=dry_run, emit=emit, pin_existing=pin_existing)]
     _done(_run(go))
 
 

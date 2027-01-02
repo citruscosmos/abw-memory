@@ -35,7 +35,8 @@ INSTRUCTIONS = """\
 - memory_search の match が none なら「メモリに記録はない」と答える。weak なら fts_hits（質問の語を
   すべて含む記録の数）も見て判断する。
 - 一覧の長い記録は要約だけ（long: true）。全文は memory_show で、まとめて取る。
-- context は記録を書いた作業と見出し。scope は記録の元の作業、source は元のファイルと行。
+- context は記録を書いた作業と見出し。scope は記録の元の作業、source は元のファイルと行（読んだ当時の場所）。
+  元が手元にない・変わっているときは、memory_show の pin（repo・commit・path・line）で、当時の前後の文を読める。
 - 同じ事実の写しは 1 件に畳まれている（same_as）。
 """
 
@@ -71,7 +72,7 @@ def _slim(d: dict, full: bool) -> dict:
     else:
         out["text"] = d["summary"]
         out["long"] = True
-    for k in ("subject", "context", "source", "score", "via", "same_as", "superseded_by"):
+    for k in ("subject", "context", "source", *(("pin",) if full else ()), "score", "via", "same_as", "superseded_by"):
         if d.get(k) not in (None, "", []):
             out[k] = d[k]
     if d.get("trust") == "untrusted":

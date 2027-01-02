@@ -17,6 +17,7 @@ EntityType = Literal["person", "org", "project", "system", "concept", "place", "
 ENTITY_TYPES = ("person", "org", "project", "system", "concept", "place", "thing")
 ENTITY_ID_RE = re.compile(r"^(person|org|project|system|concept|place|thing)/[a-z0-9][a-z0-9-]*$")
 RECORD_ID_RE = re.compile(r"^\d{4}-\d{2}-\d{2}-[0-9a-f]{4,}$")
+PIN_REPO_RE = re.compile(r"^[\w.-]+(/[\w.~+-]+)+$")  # no scheme, no user: a token in a URL cannot get in
 # Absolute dates only: 2026, 2026-12, 2026-12-06, or an ISO date-time.
 DATE_RE = re.compile(r"^\d{4}(-\d{2}(-\d{2}([T ]\d{2}:\d{2}(:\d{2})?(Z|[+-]\d{2}:?\d{2})?)?)?)?$")
 
@@ -40,6 +41,16 @@ class Mention(BaseModel):
     candidates: list[str] = Field(default_factory=list)
 
 
+class Pin(BaseModel):
+    """A place in a repository that stays the same: the text of the record stood there, in that commit."""
+
+    model_config = ConfigDict(extra="forbid")
+    repo: str = Field(pattern=PIN_REPO_RE)  # host/owner/repo
+    commit: str = Field(pattern=r"^[0-9a-f]{40,64}$")
+    path: str = Field(min_length=1)  # from the top of the repository
+    line: int | None = Field(default=None, ge=1)
+
+
 class Record(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -58,6 +69,7 @@ class Record(BaseModel):
     origin: Origin
     trust: Trust = "unverified"
     source: str | None = None
+    pin: Pin | None = None
     author: str = Field(min_length=1)
     applies_to: str | None = None
     standing: Literal["once", "standing"] | None = None
